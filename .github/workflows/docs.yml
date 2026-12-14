@@ -40,7 +40,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: docs-html
-          path: great-docs/_site
+          path: docs/_site
           include-hidden-files: true
 
       - name: Show preview instructions
@@ -66,12 +66,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: docs-html
-          path: great-docs/_site
+          path: docs/_site
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: great-docs/_site
+          path: docs/_site
           include-hidden-files: true
 
       - name: Deploy to GitHub Pages

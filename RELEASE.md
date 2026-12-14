@@ -12,7 +12,7 @@ artifacts without publishing them.
    to update the root package entry in `Cargo.lock`.
 3. Replace the development heading in `NEWS.md` with the version and release
    date. Update the version and year in
-   `user_guide/90-authors-and-citation.qmd`.
+   `docs/user_guide/90-authors-and-citation.qmd`.
 4. Review direct dependencies and run `cargo update --dry-run`. Do not move
    the `saphyr` git revision as part of a release unless that change was
    reviewed and tested separately.
