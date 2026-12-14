@@ -24,7 +24,7 @@ YAML and parses the same way.
 
 ## Installation
 
-The package ships prebuilt wheels for CPython 3.10+ and PyPy 3.11. Install from PyPI:
+The package ships prebuilt wheels for CPython 3.11+ and PyPy 3.11. Install from PyPI:
 
 ```bash
 pip install py-yaml12
@@ -64,7 +64,7 @@ To install the latest main branch without cloning:
 pip install git+https://github.com/posit-dev/py-yaml12.git
 ```
 
-Python 3.10 or newer is required. Building from source also requires Rust 1.83 or newer.
+Python 3.11 or newer is required. Building from source also requires Rust 1.83 or newer.
 
 ## Quick start
 
