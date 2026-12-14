@@ -29,7 +29,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install dist/*.whl
           python -m pip install --group docs
-          python -m pip install --upgrade great-docs
 
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
