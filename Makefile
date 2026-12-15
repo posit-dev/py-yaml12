@@ -17,12 +17,10 @@ test: develop
 
 docs: develop
 	$(PIP) install --group docs
-	$(PIP) install -U great-docs
 	$(VENV)/bin/great-docs build
 
 docs-serve: develop
 	$(PIP) install --group docs
-	$(PIP) install -U great-docs
 	$(VENV)/bin/great-docs preview
 
 clean:

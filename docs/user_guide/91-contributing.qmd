@@ -25,7 +25,7 @@ This project uses [Great Docs](https://posit-dev.github.io/great-docs/) for docu
 # Install or update Great Docs in the project environment
 .venv/bin/python -m pip install --upgrade great-docs
 
-# Build docs into great-docs/_site/
+# Build docs into docs/_site/
 .venv/bin/great-docs build
 
 # Preview with live reload

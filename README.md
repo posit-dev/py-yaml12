@@ -179,7 +179,6 @@ To build or serve the docs locally:
 
 ```bash
 pip install --group docs
-pip install --upgrade great-docs
 great-docs build       # or: great-docs preview
 ```
 
