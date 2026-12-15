@@ -1,3 +1,10 @@
+# yaml12 (development version)
+
+## Installation
+
+- yaml12 now requires Python 3.11 or newer. The stable ABI (`abi3`) wheels
+  target CPython 3.11 and later.
+
 # yaml12 0.2.1 (2026-11-14)
 
 ## Documentation
