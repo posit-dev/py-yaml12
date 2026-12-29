@@ -75,3 +75,67 @@ pub(crate) fn public_name(name: &str) -> Cow<'_, str> {
     verbatim.push('>');
     Cow::Owned(verbatim)
 }
+
+/// Resolve a tag supplied to Yaml using the same rules as a parsed tag.
+pub(crate) fn parse(name: &str, kind: &str) -> Result<Tag, String> {
+    use saphyr_parser::{Event, Parser};
+    let name = name.trim();
+    let invalid = || format!("invalid YAML tag `{name}`");
+    if name.is_empty() {
+        return Err("tag must not be empty".into());
+    }
+    if matches!(name, "!!" | "!<>" | PREFIX) || name.chars().any(char::is_whitespace) {
+        return Err(invalid());
+    }
+    let mut tag = if let Some(suffix) = name.strip_prefix("!!").filter(|s| s.bytes().all(tag_byte))
+    {
+        Cow::Owned(Tag {
+            handle: PREFIX.into(),
+            suffix: suffix.into(),
+        })
+    } else if name == "!" || can_abbreviate(name) {
+        Cow::Owned(Tag {
+            handle: String::new(),
+            suffix: name.into(),
+        })
+    } else {
+        // Let the parser decode escapes in shorthand and verbatim tags.
+        let spelling = if name.starts_with('!') {
+            Cow::Borrowed(name)
+        } else {
+            Cow::Owned(format!("!<{name}>"))
+        };
+        // A tag on its own yields an empty scalar after the stream and
+        // document starts.
+        let Some(Ok((Event::Scalar(text, _, _, Some(tag)), _))) =
+            Parser::new_from_str(&spelling).nth(2)
+        else {
+            return Err(invalid());
+        };
+        if !text.is_empty() {
+            return Err(invalid());
+        }
+        Cow::Owned(tag.into_owned())
+    };
+    resolve(&mut tag, kind)?;
+    Ok(tag.into_owned())
+}
+
+pub(crate) fn for_output(name: &str) -> Tag {
+    let name = if name == "!" {
+        Cow::Borrowed(name)
+    } else {
+        public_name(name)
+    };
+    let suffix = if let Some(local) = name.strip_prefix('!') {
+        local.to_owned()
+    } else if let Some(short) = name.strip_prefix(PREFIX) {
+        format!("!{short}")
+    } else {
+        format!("<{name}>")
+    };
+    Tag {
+        handle: "!".into(),
+        suffix,
+    }
+}

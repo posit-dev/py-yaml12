@@ -62,7 +62,7 @@ fn implicit_scalar(value: Cow<'_, str>, style: ScalarStyle) -> Scalar<'_> {
     Scalar::parse_from_cow(value)
 }
 
-fn explicit_scalar<'a>(value: Cow<'a, str>, kind: &str) -> Option<Scalar<'a>> {
+pub(crate) fn explicit_scalar<'a>(value: Cow<'a, str>, kind: &str) -> Option<Scalar<'a>> {
     match kind {
         "str" => Some(Scalar::String(value)),
         "float" => saphyr::parse_core_schema_fp(&value).map(|v| Scalar::FloatingPoint(v.into())),

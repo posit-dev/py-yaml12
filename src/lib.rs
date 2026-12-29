@@ -709,7 +709,8 @@ fn write_yaml_file(path: &Path, output: &str, append: bool) -> io::Result<()> {
 ///
 /// Raises:
 ///     TypeError: When argument types are unsupported, or `multi` is true and value is not a sequence.
-///     ValueError: When `width` is less than one.
+///     ValueError: For duplicate YAML keys, invalid tags or tagged values,
+///         or a `width` less than one.
 ///
 /// Examples:
 ///     >>> format_yaml({'foo': 1})
@@ -725,7 +726,7 @@ fn format_yaml(
     let width = width_arg(width)?;
     let bound = value.bind(py);
     let arena = PyStringArena::new();
-    let yaml = py_to_yaml(py, bound, &arena)?;
+    let yaml = py_to_yaml(py, bound, &arena, false)?;
     let output = format_yaml_impl(py, &yaml, multi, width)?;
     if multi {
         return Ok(PyString::new(py, output.as_str()).unbind().into_any());
@@ -753,7 +754,8 @@ fn format_yaml(
 /// Raises:
 ///     IOError: When writing to the file or stdout fails.
 ///     TypeError: When argument types are unsupported, or `multi` is true and value is not a sequence.
-///     ValueError: When `width` is less than one.
+///     ValueError: For duplicate YAML keys, invalid tags or tagged values,
+///         or a `width` less than one.
 ///
 /// Examples:
 ///     >>> write_yaml({'foo': 1}, path='out.yml')
@@ -771,7 +773,7 @@ fn write_yaml(
     let width = width_arg(width)?;
     let bound = value.bind(py);
     let arena = PyStringArena::new();
-    let yaml = py_to_yaml(py, bound, &arena)?;
+    let yaml = py_to_yaml(py, bound, &arena, false)?;
     let mut output = format_yaml_impl(py, &yaml, multi, width)?;
     if !multi {
         output.push('\n');
@@ -1127,27 +1129,6 @@ fn abc_types(py: Python<'_>) -> Result<&(Py<PyAny>, Py<PyAny>)> {
     })
 }
 
-fn is_core_scalar_tag(tag: &Tag) -> bool {
-    if !is_core_tag(tag) {
-        return false;
-    }
-    matches!(
-        normalized_suffix(tag.suffix.as_str()),
-        "str" | "null" | "bool" | "int" | "float" | "seq" | "map"
-    )
-}
-
-fn normalized_suffix(suffix: &str) -> &str {
-    let suffix = suffix.trim_start_matches('!');
-    suffix.strip_prefix("tag:yaml.org,2002:").unwrap_or(suffix)
-}
-
-fn is_core_tag(tag: &Tag) -> bool {
-    tag.is_yaml_core_schema()
-        || (tag.handle.as_str() == "!" && tag.suffix.as_str().starts_with('!'))
-        || (tag.handle.is_empty() && tag.suffix.as_str().starts_with("tag:yaml.org,2002:"))
-}
-
 fn emit_yaml_documents(
     docs: &[Yaml<'_>],
     multi: bool,
@@ -1342,24 +1323,18 @@ fn py_to_yaml<'a>(
     py: Python<'_>,
     obj: &Bound<'_, PyAny>,
     arena: &'a PyStringArena,
+    in_key: bool,
 ) -> Result<Yaml<'a>> {
     if obj.is_none() {
         return Ok(Yaml::Value(Scalar::Null));
     }
 
-    if obj.is_instance_of::<YamlNode>() {
-        let value_obj = obj.getattr("value")?;
-        let tag_obj = obj.getattr("tag")?;
-        if tag_obj.is_none() {
-            return py_to_yaml(py, &value_obj, arena);
-        }
-        let tag_str = tag_obj.cast::<PyString>()?.to_str()?;
-        let tag = parse_tag_string(tag_str)?;
-        let inner = py_to_yaml(py, &value_obj, arena)?;
-        return if is_core_scalar_tag(&tag) {
-            Ok(inner)
-        } else {
-            Ok(Yaml::Tagged(Cow::Owned(tag), Box::new(inner)))
+    if let Ok(wrapper) = obj.cast::<YamlNode>() {
+        let wrapper = wrapper.borrow();
+        let inner = py_to_yaml(py, wrapper.value.bind(py), arena, in_key)?;
+        return match &wrapper.tag {
+            Some(tag) => apply_tag(tag.bind(py).to_str()?, inner, in_key),
+            None => Ok(inner),
         };
     }
 
@@ -1395,9 +1370,11 @@ fn py_to_yaml<'a>(
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut mapping = Mapping::with_capacity(dict.len());
         for (key_obj, value_obj) in dict.iter() {
-            let key_yaml = py_to_yaml(py, &key_obj, arena)?;
-            let value_yaml = py_to_yaml(py, &value_obj, arena)?;
-            mapping.insert(key_yaml, value_yaml);
+            let key_yaml = py_to_yaml(py, &key_obj, arena, true)?;
+            let value_yaml = py_to_yaml(py, &value_obj, arena, in_key)?;
+            if mapping.insert(key_yaml, value_yaml).is_some() {
+                return Err(PyValueError::new_err("duplicate mapping key"));
+            }
         }
         return Ok(Yaml::Mapping(mapping));
     }
@@ -1405,7 +1382,7 @@ fn py_to_yaml<'a>(
     if let Ok(list) = obj.cast::<PyList>() {
         let mut values = Vec::with_capacity(list.len());
         for item in list.iter() {
-            values.push(py_to_yaml(py, &item, arena)?);
+            values.push(py_to_yaml(py, &item, arena, in_key)?);
         }
         return Ok(Yaml::Sequence(values));
     }
@@ -1413,7 +1390,7 @@ fn py_to_yaml<'a>(
     if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut values = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
-            values.push(py_to_yaml(py, &item, arena)?);
+            values.push(py_to_yaml(py, &item, arena, in_key)?);
         }
         return Ok(Yaml::Sequence(values));
     }
@@ -1424,7 +1401,7 @@ fn py_to_yaml<'a>(
             let mut values = Vec::with_capacity(len);
             for idx in 0..len {
                 let item = seq.get_item(idx)?;
-                values.push(py_to_yaml(py, &item, arena)?);
+                values.push(py_to_yaml(py, &item, arena, in_key)?);
             }
             return Ok(Yaml::Sequence(values));
         }
@@ -1445,9 +1422,11 @@ fn py_to_yaml<'a>(
                     "mapping items must be (key, value) pairs",
                 ));
             }
-            let key_yaml = py_to_yaml(py, &tuple.get_item(0)?, arena)?;
-            let value_yaml = py_to_yaml(py, &tuple.get_item(1)?, arena)?;
-            mapping.insert(key_yaml, value_yaml);
+            let key_yaml = py_to_yaml(py, &tuple.get_item(0)?, arena, true)?;
+            let value_yaml = py_to_yaml(py, &tuple.get_item(1)?, arena, in_key)?;
+            if mapping.insert(key_yaml, value_yaml).is_some() {
+                return Err(PyValueError::new_err("duplicate mapping key"));
+            }
         }
         return Ok(Yaml::Mapping(mapping));
     }
@@ -1460,7 +1439,7 @@ fn py_to_yaml<'a>(
         let iter = PyIterator::from_object(obj.as_any())?;
         let mut values = Vec::new();
         for item in iter {
-            values.push(py_to_yaml(py, &item?, arena)?);
+            values.push(py_to_yaml(py, &item?, arena, in_key)?);
         }
         return Ok(Yaml::Sequence(values));
     }
@@ -1483,72 +1462,35 @@ fn py_to_yaml<'a>(
     Err(PyTypeError::new_err("unsupported type for YAML conversion"))
 }
 
-fn parse_tag_string(tag: &str) -> Result<Tag> {
-    let trimmed = tag.trim();
-    if trimmed.is_empty() {
-        return Err(PyValueError::new_err("tag must not be empty"));
-    }
-
-    let invalid_tag_error = || PyValueError::new_err(format!("invalid YAML tag `{trimmed}`"));
-    if trimmed.chars().any(|c| c.is_whitespace()) {
-        return Err(invalid_tag_error());
-    }
-
-    let tag = if trimmed == "!" {
-        Tag {
-            handle: "!".to_string(),
-            suffix: String::new(),
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("!!") {
-        if rest.is_empty() {
-            return Err(invalid_tag_error());
-        }
-        let mut suffix = String::with_capacity(rest.len() + 1);
-        suffix.push('!');
-        suffix.push_str(rest);
-        Tag {
-            handle: "!".to_string(),
-            suffix,
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("!<") {
-        let uri = rest.strip_suffix('>').ok_or_else(invalid_tag_error)?;
-        if uri.is_empty() {
-            return Err(invalid_tag_error());
-        }
-        Tag {
-            handle: "!".to_string(),
-            suffix: format!("<{uri}>"),
-        }
-    } else if let Some(rest) = trimmed.strip_prefix('!') {
-        if rest.is_empty() {
-            return Err(invalid_tag_error());
-        }
-        Tag {
-            handle: "!".to_string(),
-            suffix: rest.to_string(),
-        }
-    } else if let Some(core_suffix) = trimmed.strip_prefix("tag:yaml.org,2002:") {
-        if core_suffix.is_empty() {
-            return Err(invalid_tag_error());
-        }
-        Tag {
-            handle: "!".to_string(),
-            suffix: format!("!{core_suffix}"),
-        }
-    } else if is_simple_local_tag_name(trimmed) {
-        Tag {
-            handle: "!".to_string(),
-            suffix: trimmed.to_string(),
-        }
-    } else {
-        // Tag URI (from `!<...>` in YAML, or a `%TAG`-expanded URI). Emit in verbatim form because
-        // we do not generate `%TAG` directives.
-        Tag {
-            handle: "!".to_string(),
-            suffix: format!("<{trimmed}>"),
-        }
+fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
+    let kind = match node {
+        Yaml::Sequence(_) => "sequence",
+        Yaml::Mapping(_) => "mapping",
+        Yaml::Value(_) => "scalar",
+        _ => return Err(PyValueError::new_err("a YAML node cannot have two tags")),
     };
-    Ok(tag)
+    let tag = tags::parse(name, kind).map_err(PyValueError::new_err)?;
+    let core = tag.is_yaml_core_schema();
+    // Built-in tags resolve to plain values. In a key, custom scalars
+    // also need the same text the reader will compare, even inside a
+    // sequence or mapping. This avoids re-parsing keys after emission.
+    let node = match node {
+        Yaml::Value(scalar) if core || in_key => {
+            let text = emitter::scalar_text(scalar);
+            if core {
+                let scalar = loader::explicit_scalar(text, &tag.suffix)
+                    .ok_or_else(|| PyValueError::new_err("invalid YAML scalar value"))?;
+                return Ok(Yaml::Value(scalar));
+            }
+            Yaml::Value(Scalar::String(text))
+        }
+        _ => node,
+    };
+    if core || (in_key && tag.suffix == "!") {
+        return Ok(node);
+    }
+    let output = tags::for_output(&tag.suffix);
+    Ok(Yaml::Tagged(Cow::Owned(output), Box::new(node)))
 }
 
 #[pymodule]

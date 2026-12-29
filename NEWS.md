@@ -26,6 +26,11 @@
 
 ## Formatting
 
+- `format_yaml()` and `write_yaml()` reject keys that would produce the
+  same YAML key, such as `"x"` and `Yaml("x", "!!str")`. They resolve
+  built-in tags before writing and reject invalid tagged values such as
+  `Yaml(1.0, "!!int")`.
+
 - Strings containing a byte order mark (U+FEFF) are always quoted,
   including multiline strings and strings that would otherwise wrap.
 
