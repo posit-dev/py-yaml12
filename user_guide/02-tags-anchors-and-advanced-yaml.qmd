@@ -38,10 +38,10 @@ assert parse_yaml("true") is True
 
 ### Using handlers to transform tagged nodes while parsing
 
-`parse_yaml()` and `read_yaml()` accept `handlers`: a `dict` mapping tag
-strings to callables. Handlers run on any matching tagged node. For
-tagged scalars the handler receives a plain Python scalar; for tagged
-sequences or mappings, it receives a plain list or dict.
+`parse_yaml()` and `read_yaml()` accept a `handlers` dict mapping tag
+strings to callables. A scalar handler receives the decoded text as
+a Python string. A handler for a tagged sequence or mapping receives
+a plain list or dict.
 
 Here is an example of using a handler to evaluate `!expr` nodes:
 
@@ -131,6 +131,37 @@ Handlers match resolved tag names. Use `"!gizmo"` for the local tag
 When a resolved name would be ambiguous on output, `Yaml.tag` keeps
 verbatim syntax. For example, `!<!!null>` stays distinct from `!!null`.
 
+### Handling built-in scalar types
+
+Use `!!int`, `!!float`, `!!bool`, `!!null`, or `!!str` to handle a scalar
+type whether the tag is implicit or explicit. The full name works too.
+For example, `"!!int"` and `"tag:yaml.org,2002:int"` identify the same
+handler. A bare `"int"` matches only the verbatim tag `!<int>`.
+
+The handler receives the text after YAML has processed quotes, escapes,
+and line breaks. This preserves details that numeric conversion would
+lose, including trailing zeros and integers outside the signed 64-bit
+range.
+
+```{python}
+from decimal import Decimal
+
+text = 'id: 9223372036854775809\nprice: !!float "1.2300"'
+doc = parse_yaml(text, handlers={"!!int": str, "!!float": Decimal})
+assert doc["id"] == "9223372036854775809"
+assert str(doc["price"]) == "1.2300"
+```
+
+Only an integer handler extends integer recognition beyond 64 bits.
+For explicitly tagged scalars, the handler decides which spellings are
+valid. For example, an `!!int` handler receives `"abc"` for `!!int abc`.
+An `!!int` tag on a sequence still raises `ValueError`.
+
+An omitted value such as `key:` passes `""` to a null handler, while
+`key: ~` passes `"~"`. A string handler also runs on string keys and
+on scalars tagged with a bare `!`, unless you supply a separate `"!"`
+handler. Custom scalar tags use only their own handlers.
+
 ### Post-process tags yourself
 
 If you want more control, you can parse without handlers and then walk
@@ -218,6 +249,10 @@ twice in the same mapping. They compare keys after resolving YAML
 types and before running handlers. For example, `key` and `"key"` are
 the same string, and `16` and `!!int "0x10"` are the same integer.
 A mapping used as a key is compared in insertion order.
+
+When a scalar type has a handler, the readers compare its keys by tag
+and decoded text. With `handlers={"!!int": str}`, `16` and `0x10` are
+distinct, but `16` and `!!int "16"` are duplicates.
 
 Python also considers `True` and `1` equal. A `dict` cannot keep both,
 so the readers raise `ValueError` if keys compare equal in Python,

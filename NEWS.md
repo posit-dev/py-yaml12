@@ -2,6 +2,12 @@
 
 ## Parsing
 
+- `parse_yaml()` and `read_yaml()` accept handlers for `!!int`, `!!float`,
+  `!!bool`, `!!null`, and `!!str`. These receive the decoded scalar text
+  for implicit and explicit tags, including mapping keys. For example,
+  `handlers={"!!float": Decimal}` preserves decimal precision and
+  `handlers={"!!int": str}` keeps every digit of a large identifier.
+
 - `parse_yaml()` and `read_yaml()` raise `ValueError` on duplicate keys
   before calling handlers. This includes equivalent keys such as `key`
   and `"key"`. Keys that compare equal after conversion to Python, such

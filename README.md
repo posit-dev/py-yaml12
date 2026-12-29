@@ -152,6 +152,18 @@ doc = parse_yaml(yaml_text, handlers=handlers)
 assert doc == [["RUST", "PYTHON"], 42]
 ```
 
+Handlers for `!!int`, `!!float`, `!!bool`, `!!null`, and `!!str` receive
+the decoded scalar text, even when the tag is implicit. This lets the
+handler preserve precision before conversion to a Python number.
+
+```python
+from decimal import Decimal
+from yaml12 import parse_yaml
+
+doc = parse_yaml("price: 1.2300", handlers={"!!float": Decimal})
+assert str(doc["price"]) == "1.2300"
+```
+
 ## Non-string mapping keys and tags
 
 Mapping keys must be unique. For example, `key` and `"key"` are the
