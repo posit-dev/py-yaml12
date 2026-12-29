@@ -21,7 +21,7 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
             tag.handle.push_str(PREFIX);
             tag.suffix.drain(..PREFIX.len());
         } else {
-            return Ok(());
+            return decode_tag_escapes(&mut tag.suffix);
         }
     }
     let expected = match tag.suffix.as_str() {
@@ -31,7 +31,7 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
         _ => {
             tag.suffix.insert_str(0, PREFIX);
             tag.handle.clear();
-            return Ok(());
+            return decode_tag_escapes(&mut tag.suffix);
         }
     };
     if kind != expected {
@@ -40,6 +40,25 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
             tag.suffix
         ));
     }
+    Ok(())
+}
+
+// The pinned scanner permits only ASCII literals in tag names. For a
+// two-byte escape like %C3%A9 it returns U+C3A9 instead of decoding UTF-8.
+// Longer sequences fail in the scanner. Remove this with Saphyr 0.5.
+fn decode_tag_escapes(name: &mut String) -> Result<(), String> {
+    if name.is_ascii() {
+        return Ok(());
+    }
+    let mut bytes = Vec::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii() {
+            bytes.push(ch as u8);
+        } else {
+            bytes.extend_from_slice(&(ch as u16).to_be_bytes());
+        }
+    }
+    *name = String::from_utf8(bytes).map_err(|_| "invalid UTF-8 in YAML tag")?;
     Ok(())
 }
 
