@@ -244,7 +244,9 @@ def test_format_yaml_preserves_empty_and_null_keys():
 
 
 @pytest.mark.parametrize("tag", ["!!", "!<>", "!bad!name"])
-def test_format_yaml_rejects_invalid_tag_strings(tag: str) -> None:
+def test_invalid_tag_strings_are_rejected_on_read_and_write(tag: str) -> None:
+    with pytest.raises(ValueError, match="YAML parse error"):
+        yaml12.parse_yaml(f"{tag} value")
     with pytest.raises(ValueError, match="invalid YAML tag"):
         yaml12.format_yaml(Yaml("value", tag))
 
@@ -341,6 +343,11 @@ def test_single_document_rejects_trailing_content() -> None:
     assert yaml12.parse_yaml("[a]\n...\n%YAML 1.0\n--") == ["a"]
 
 
+def test_recursive_alias_is_rejected() -> None:
+    with pytest.raises(ValueError, match="alias"):
+        yaml12.parse_yaml("&a [*a]")
+
+
 def test_alias_expansion_limit_applies_across_documents() -> None:
     row = "- &row [" + ", ".join(map(str, range(500))) + "]\n"
     document = "---\n" + row + "- *row\n" * 100
@@ -351,7 +358,7 @@ def test_alias_expansion_limit_applies_across_documents() -> None:
 
 def test_block_collection_limit() -> None:
     assert yaml12.parse_yaml("- " * 256 + "[x]")
-    with pytest.raises(ValueError, match="depth"):
+    with pytest.raises(ValueError, match="recursion limit exceeded"):
         yaml12.parse_yaml("- " * 257 + "x")
 
 

@@ -3,8 +3,7 @@ name = "yaml12"
 version = "0.2.1"
 description = "A modern YAML 1.2 parser and emitter for Python, written in Rust."
 edition = "2021"
-# `ordered-float` 5.5 requires Rust 1.90, so Cargo.lock retains 5.4.
-rust-version = "1.83"
+rust-version = "1.90"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/posit-dev/py-yaml12"
@@ -29,8 +28,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = "0.29.2"
-saphyr = { git = "https://github.com/t-kalinowski/saphyr", branch = "r-patched" }
-saphyr-parser = { git = "https://github.com/t-kalinowski/saphyr", branch = "r-patched" }
+saphyr = { git = "https://github.com/saphyr-rs/saphyr", rev = "22855201003141d57fe0cd7d5bb54182f375e458", default-features = false }
+saphyr-parser = { git = "https://github.com/saphyr-rs/saphyr", rev = "22855201003141d57fe0cd7d5bb54182f375e458" }
 
 [features]
 default = ["abi3"]

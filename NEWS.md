@@ -1,5 +1,10 @@
 # yaml12 (development version)
 
+## Installation
+
+- Building from source now requires Rust 1.90 or newer. The package uses
+  upstream Saphyr for parsing and loading YAML.
+
 ## Parsing
 
 - `parse_yaml()` and `read_yaml()` raise `ValueError` on duplicate keys
@@ -15,10 +20,14 @@
 
 - Handlers match resolved tag names. For example, `"gizmo"` matches
   `!<gizmo>` and `"!gizmo"` matches `!gizmo`. Ambiguous tag names such
-  as `!<!!null>` retain verbatim syntax when written back.
+  as `!<!!null>` retain verbatim syntax when written back. Tag names
+  support percent-encoded UTF-8, including three- and four-byte characters.
 
 - The readers reject trailing content such as `[a] extra` and treat
   malformed numbers such as `0x-1` as strings.
+
+- Readers reject unescaped characters outside YAML's printable range.
+  The writers escape these characters so strings round-trip.
 
 - Up to 256 block collections may be open at once. Alias expansion is
   limited to 100,000 added nodes across the requested documents and
@@ -33,6 +42,8 @@
 
 - Strings containing a byte order mark (U+FEFF) are always quoted,
   including multiline strings and strings that would otherwise wrap.
+  The writers escape next line (U+0085), line separator (U+2028), and
+  paragraph separator (U+2029) as `\N`, `\L`, and `\P`.
 
 # yaml12 0.2.1 (2026-11-14)
 

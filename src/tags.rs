@@ -17,11 +17,14 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
     if !tag.is_yaml_core_schema() {
         tag.suffix.insert_str(0, &tag.handle);
         tag.handle.clear();
+        if tag.suffix.is_empty() {
+            return Err("invalid YAML tag `!<>`".into());
+        }
         if tag.suffix.starts_with(PREFIX) {
             tag.handle.push_str(PREFIX);
             tag.suffix.drain(..PREFIX.len());
         } else {
-            return decode_tag_escapes(&mut tag.suffix);
+            return Ok(());
         }
     }
     let expected = match tag.suffix.as_str() {
@@ -31,7 +34,7 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
         _ => {
             tag.suffix.insert_str(0, PREFIX);
             tag.handle.clear();
-            return decode_tag_escapes(&mut tag.suffix);
+            return Ok(());
         }
     };
     if kind != expected {
@@ -40,25 +43,6 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
             tag.suffix
         ));
     }
-    Ok(())
-}
-
-// The pinned scanner permits only ASCII literals in tag names. For a
-// two-byte escape like %C3%A9 it returns U+C3A9 instead of decoding UTF-8.
-// Longer sequences fail in the scanner. Remove this with Saphyr 0.5.
-fn decode_tag_escapes(name: &mut String) -> Result<(), String> {
-    if name.is_ascii() {
-        return Ok(());
-    }
-    let mut bytes = Vec::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii() {
-            bytes.push(ch as u8);
-        } else {
-            bytes.extend_from_slice(&(ch as u16).to_be_bytes());
-        }
-    }
-    *name = String::from_utf8(bytes).map_err(|_| "invalid UTF-8 in YAML tag")?;
     Ok(())
 }
 
@@ -96,14 +80,14 @@ pub(crate) fn public_name(name: &str) -> Cow<'_, str> {
 }
 
 /// Resolve a tag supplied to Yaml using the same rules as a parsed tag.
-pub(crate) fn parse(name: &str, kind: &str) -> Result<Tag, String> {
+pub(crate) fn parse(name: &str, kind: &str) -> Result<Cow<'static, Tag>, String> {
     use saphyr_parser::{Event, Parser};
     let name = name.trim();
     let invalid = || format!("invalid YAML tag `{name}`");
     if name.is_empty() {
         return Err("tag must not be empty".into());
     }
-    if matches!(name, "!!" | "!<>" | PREFIX) || name.chars().any(char::is_whitespace) {
+    if matches!(name, "!!" | PREFIX) || name.chars().any(char::is_whitespace) {
         return Err(invalid());
     }
     let mut tag = if let Some(suffix) = name.strip_prefix("!!").filter(|s| s.bytes().all(tag_byte))
@@ -137,7 +121,7 @@ pub(crate) fn parse(name: &str, kind: &str) -> Result<Tag, String> {
         Cow::Owned(tag.into_owned())
     };
     resolve(&mut tag, kind)?;
-    Ok(tag.into_owned())
+    Ok(tag)
 }
 
 pub(crate) fn for_output(name: &str) -> Tag {
