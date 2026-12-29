@@ -39,8 +39,7 @@ YAML 1.1’s surprising eager conversions) into plain Python objects.
 
 YAML has three building blocks: **scalars** (single values),
 **sequences** (ordered collections), and **mappings** (key/value pairs).
-JSON is a subset of YAML 1.2, so all valid JSON is also valid YAML and
-parses the same way.
+You can also parse JSON with `yaml12`. Object keys must be unique.
 
 ## Why YAML 1.2? {#why-yaml-12}
 

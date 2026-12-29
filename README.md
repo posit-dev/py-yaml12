@@ -12,12 +12,14 @@ summarizes the differences.
 
 For almost every use case, `yaml12` lets you work with plain builtin
 Python types end to end: `dict`, `list`, `int`, `float`, `str`, and
-`None`. JSON is a subset of YAML 1.2, so all valid JSON is also valid
-YAML and parses the same way.
+`None`. You can also parse JSON with `yaml12`. Mapping keys must be
+unique in either format.
 
 - Parse YAML text or files with `parse_yaml()` and `read_yaml()`.
 - Serialize Python values with `format_yaml()` or `write_yaml()`.
-- 100% compliance with the [yaml-test-suite](https://github.com/yaml/yaml-test-suite).
+- Tested against the [YAML Test Suite](https://github.com/yaml/yaml-test-suite),
+  including two examples where the event stream contains duplicate keys
+  and `yaml12` raises `ValueError`.
 - Advanced YAML features (document streams, tags, complex mapping keys) are supported and
   round-trip cleanly when needed. `Yaml` is the wrapper type for tagged nodes and unhashable
   mapping keys.
@@ -152,9 +154,13 @@ assert doc == [["RUST", "PYTHON"], 42]
 
 ## Non-string mapping keys and tags
 
-YAML mappings can use keys that themselves collections, or that carry
-tags. Such keys cannot always be represented directly in a Python
-`dict`, so `yaml12` wraps them in `Yaml` to make the key hashable.
+Mapping keys must be unique. For example, `key` and `"key"` are the
+same string key, while `1` and `"1"` are distinct. `parse_yaml()` and
+`read_yaml()` raise `ValueError` for duplicates and for keys that compare
+equal in Python, such as `1` and `true`.
+
+Mapping keys can themselves be collections or carry tags. `yaml12` wraps
+these keys in `Yaml` to make them hashable.
 
 ```python
 from yaml12 import Yaml, parse_yaml, format_yaml
