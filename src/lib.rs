@@ -1013,7 +1013,8 @@ fn yaml_to_py(
             }
         }
         Yaml::Tagged(tag, inner) => convert_tagged(py, tag, inner.as_mut(), is_key, handlers),
-        Yaml::Alias(_) | Yaml::BadValue | Yaml::Representation(..) => {
+        Yaml::BadValue => Err(PyValueError::new_err("unresolved YAML alias")),
+        Yaml::Alias(_) | Yaml::Representation(..) => {
             unreachable!("the loader resolves aliases and scalar values")
         }
     }

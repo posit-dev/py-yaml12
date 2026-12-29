@@ -66,7 +66,7 @@ To install the latest main branch without cloning:
 pip install git+https://github.com/posit-dev/py-yaml12.git
 ```
 
-Python 3.10 or newer is required. Building from source also requires Rust 1.83 or newer.
+Python 3.10 or newer is required. Building from source also requires Rust 1.90 or newer.
 
 ## Quick start
 

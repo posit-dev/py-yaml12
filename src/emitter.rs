@@ -68,82 +68,49 @@ fn special_floating_point(value: f64) -> Option<&'static str> {
     }
 }
 
-fn escape_sequence(byte: u8) -> Option<&'static str> {
-    Some(match byte {
-        b'"' => "\\\"",
-        b'\\' => "\\\\",
-        b'\x00' => "\\u0000",
-        b'\x01' => "\\u0001",
-        b'\x02' => "\\u0002",
-        b'\x03' => "\\u0003",
-        b'\x04' => "\\u0004",
-        b'\x05' => "\\u0005",
-        b'\x06' => "\\u0006",
-        b'\x07' => "\\u0007",
-        b'\x08' => "\\b",
-        b'\t' => "\\t",
-        b'\n' => "\\n",
-        b'\x0b' => "\\u000b",
-        b'\x0c' => "\\f",
-        b'\r' => "\\r",
-        b'\x0e' => "\\u000e",
-        b'\x0f' => "\\u000f",
-        b'\x10' => "\\u0010",
-        b'\x11' => "\\u0011",
-        b'\x12' => "\\u0012",
-        b'\x13' => "\\u0013",
-        b'\x14' => "\\u0014",
-        b'\x15' => "\\u0015",
-        b'\x16' => "\\u0016",
-        b'\x17' => "\\u0017",
-        b'\x18' => "\\u0018",
-        b'\x19' => "\\u0019",
-        b'\x1a' => "\\u001a",
-        b'\x1b' => "\\u001b",
-        b'\x1c' => "\\u001c",
-        b'\x1d' => "\\u001d",
-        b'\x1e' => "\\u001e",
-        b'\x1f' => "\\u001f",
-        b'\x7f' => "\\u007f",
+enum Escape {
+    Short(&'static str),
+    Unicode,
+}
+
+fn escape_sequence(c: char) -> Option<Escape> {
+    use Escape::{Short, Unicode};
+    Some(match c {
+        '"' => Short("\\\""),
+        '\\' => Short("\\\\"),
+        '\x08' => Short("\\b"),
+        '\t' => Short("\\t"),
+        '\n' => Short("\\n"),
+        '\x0c' => Short("\\f"),
+        '\r' => Short("\\r"),
+        '\u{85}' => Short("\\N"),
+        '\u{2028}' => Short("\\L"),
+        '\u{2029}' => Short("\\P"),
+        _ if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => Unicode,
         _ => return None,
     })
 }
 
-// from serialize::json
-fn escape_str(wr: &mut dyn fmt::Write, v: &str) -> Result<(), fmt::Error> {
+fn escape_str(wr: &mut dyn fmt::Write, v: &str) -> fmt::Result {
     wr.write_str("\"")?;
-
     let mut start = 0;
-
-    for (i, byte) in v.bytes().enumerate() {
-        let Some(escaped) = escape_sequence(byte) else {
+    for (i, c) in v.char_indices() {
+        let Some(escape) = escape_sequence(c) else {
             continue;
         };
-
         if start < i {
             wr.write_str(&v[start..i])?;
         }
-
-        wr.write_str(escaped)?;
-
-        start = i + 1;
+        match escape {
+            Escape::Short(s) => wr.write_str(s)?,
+            Escape::Unicode => write!(wr, "\\u{:04x}", c as u32)?,
+        }
+        start = i + c.len_utf8();
     }
-
-    if start != v.len() {
+    if start < v.len() {
         wr.write_str(&v[start..])?;
     }
-
-    wr.write_str("\"")?;
-    Ok(())
-}
-
-/// Extra columns added by double-quoting and escaping a string.
-fn escaped_str_overhead(v: &str) -> usize {
-    2 + v
-        .bytes()
-        .filter_map(escape_sequence)
-        .map(|escaped| escaped.len() - 1)
-        .sum::<usize>()
+    wr.write_str("\"")
 }
 
 impl<'a> YamlEmitter<'a> {
@@ -411,12 +378,7 @@ impl<'a> YamlEmitter<'a> {
             return None;
         }
         let inline_width = width.saturating_sub(self.writer.column);
-        let inline_overhead = if need_quotes(body) {
-            escaped_str_overhead(body)
-        } else {
-            0
-        };
-        let rendered_width = body.chars().count().saturating_add(inline_overhead);
+        let rendered_width = rendered_string_length(body);
         if rendered_width <= inline_width || !has_fold_point(body) {
             return None;
         }
@@ -576,10 +538,10 @@ fn folded_lines(s: &str, width: usize) -> Option<Vec<&str>> {
 /// mark. Tabs are technically permitted inside plain scalars but interact
 /// badly with indentation handling in many parsers, so they are quoted.
 fn is_plain_safe_char(c: char) -> bool {
-    c != '\u{feff}'
-        && matches!(
+    !c.is_control()
+        && !matches!(
             c,
-            '\x20'..='\x7e' | '\u{85}' | '\u{a0}'..='\u{d7ff}' | '\u{e000}'..='\u{10ffff}'
+            '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
         )
 }
 
@@ -665,12 +627,17 @@ fn need_quotes(string: &str) -> bool {
 const MAX_SIMPLE_KEY_LENGTH: usize = 1024;
 
 fn rendered_string_length(string: &str) -> usize {
-    string.chars().count()
-        + if need_quotes(string) {
-            escaped_str_overhead(string)
-        } else {
-            0
-        }
+    if !need_quotes(string) {
+        return string.chars().count();
+    }
+    2 + string
+        .chars()
+        .map(|c| match escape_sequence(c) {
+            Some(Escape::Short(s)) => s.len(),
+            Some(Escape::Unicode) => 6,
+            None => 1,
+        })
+        .sum::<usize>()
 }
 
 fn rendered_tag_length(tag: &Tag) -> usize {

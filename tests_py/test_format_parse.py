@@ -328,6 +328,11 @@ def test_single_document_rejects_trailing_content() -> None:
     assert yaml12.parse_yaml("[a]\n...\n%YAML 1.0\n--") == ["a"]
 
 
+def test_recursive_alias_is_rejected() -> None:
+    with pytest.raises(ValueError, match="alias"):
+        yaml12.parse_yaml("&a [*a]")
+
+
 def test_alias_expansion_limit_applies_across_documents() -> None:
     row = "- &row [" + ", ".join(map(str, range(500))) + "]\n"
     document = "---\n" + row + "- *row\n" * 100
@@ -338,7 +343,7 @@ def test_alias_expansion_limit_applies_across_documents() -> None:
 
 def test_block_collection_limit() -> None:
     assert yaml12.parse_yaml("- " * 256 + "[x]")
-    with pytest.raises(ValueError, match="depth"):
+    with pytest.raises(ValueError, match="recursion limit exceeded"):
         yaml12.parse_yaml("- " * 257 + "x")
 
 
