@@ -322,6 +322,30 @@ def test_parse_yaml_ignores_later_document_errors_when_not_multi():
         yaml12.parse_yaml(yaml, multi=True)
 
 
+def test_single_document_rejects_trailing_content() -> None:
+    with pytest.raises(ValueError, match="YAML parse error"):
+        yaml12.parse_yaml("[a] extra")
+    assert yaml12.parse_yaml("[a]\n...\n%YAML 1.0\n--") == ["a"]
+
+
+def test_alias_expansion_limit_applies_across_documents() -> None:
+    row = "- &row [" + ", ".join(map(str, range(500))) + "]\n"
+    document = "---\n" + row + "- *row\n" * 100
+    assert len(yaml12.parse_yaml(document)) == 101
+    with pytest.raises(ValueError, match="alias expansion"):
+        yaml12.parse_yaml(document * 2, multi=True)
+
+
+def test_block_collection_limit() -> None:
+    assert yaml12.parse_yaml("- " * 256 + "[x]")
+    with pytest.raises(ValueError, match="depth"):
+        yaml12.parse_yaml("- " * 257 + "x")
+
+
+def test_malformed_numbers_stay_strings() -> None:
+    assert yaml12.parse_yaml("[0x-1, 0o+2, +-3]") == ["0x-1", "0o+2", "+-3"]
+
+
 def test_parse_yaml_errors_on_none_inputs():
     with pytest.raises(
         TypeError,
@@ -619,7 +643,7 @@ def test_parse_yaml_resolves_canonical_null_tags():
         assert parsed is None
 
     informative_cases = {
-        "!<!!null> ~": "!!null",
+        "!<!!null> ~": "!<!!null>",
         "!<!null> ~": "!null",
         "!null ~": "!null",
     }
@@ -635,6 +659,33 @@ def test_parse_yaml_errors_on_invalid_canonical_tags():
         yaml12.parse_yaml("!!int foo")
     with pytest.raises(ValueError):
         yaml12.parse_yaml("!!null foo")
+    with pytest.raises(ValueError, match="invalid YAML scalar"):
+        yaml12.parse_yaml("!!bool wrong: a\n!!int invalid: b")
+    with pytest.raises(ValueError, match="!!int.*sequence"):
+        yaml12.parse_yaml("!!int [1, 2]")
+    with pytest.raises(ValueError, match="!!seq.*mapping"):
+        yaml12.parse_yaml("!<tag:yaml.org,2002:seq> {x: 1}")
+
+
+def test_explicit_tags_override_quoting() -> None:
+    parsed = yaml12.parse_yaml('[!!int "0x10", !!bool "TRUE", !!str 1, !!null "~"]')
+    assert parsed == [16, True, "1", None]
+    assert parsed[1] is True
+
+
+def test_verbatim_custom_tags_are_not_decoded_twice() -> None:
+    parsed = yaml12.parse_yaml("!<!!null> ~: a\nnull: b")
+    assert yaml12.parse_yaml(yaml12.format_yaml(parsed)) == parsed
+    tagged = yaml12.parse_yaml("!!%2569nt 1")
+    text = yaml12.format_yaml(tagged)
+    assert yaml12.parse_yaml(text) == tagged
+    assert yaml12.parse_yaml(text, handlers={"tag:yaml.org,2002:%69nt": str}) == "1"
+
+
+@pytest.mark.parametrize("tag", ["!a%21a", "!<tag:yaml.org,2002:x,y>", "!<foo%20bar>"])
+def test_custom_tag_round_trip_preserves_escaped_characters(tag: str) -> None:
+    parsed = yaml12.parse_yaml(f"{tag} value")
+    assert yaml12.parse_yaml(yaml12.format_yaml(parsed)) == parsed
 
 
 def test_parse_yaml_preserves_unknown_core_tag():
@@ -702,16 +753,13 @@ def test_parse_yaml_round_trips_verbatim_tagged_mapping_key():
     assert yaml12.parse_yaml(yaml12.format_yaml(parsed)) == parsed
 
 
-def test_format_and_parse_roundtrip_non_specific_tag():
+def test_non_specific_tag_requests_a_string():
     tagged = Yaml("value", "!")
 
     yaml = yaml12.format_yaml(tagged)
     assert yaml.startswith("! ")
 
-    reparsed = yaml12.parse_yaml(yaml)
-    assert isinstance(reparsed, Yaml)
-    assert reparsed.tag == "!"
-    assert reparsed.value == "value"
+    assert yaml12.parse_yaml(yaml) == "value"
 
 
 def test_format_and_parse_roundtrip_verbatim_tag_uris():
@@ -738,7 +786,7 @@ def test_parse_yaml_canonical_string_tag_forms():
         ("!str true", Yaml("true", "!str")),
         ("!<str> true", Yaml("true", "!str")),
         ("!<!str> true", Yaml("true", "!str")),
-        ("!<!!str> true", Yaml("true", "!!str")),
+        ("!<!!str> true", Yaml("true", "!<!!str>")),
         ("!<tag:yaml.org,2002:str> true", "true"),
     ]
 

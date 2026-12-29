@@ -231,6 +231,12 @@ def test_handlers_accept_core_shorthand_keys():
     )
 
 
+def test_handlers_match_resolved_names() -> None:
+    text = "[!gizmo a, !<gizmo> b, !!set {x}, !<tag:yaml.org,2002:set> {y}]"
+    handlers = {"!gizmo": str.upper, "gizmo": str, "tag:yaml.org,2002:set": list}
+    assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b", ["x"], ["y"]]
+
+
 def test_tagged_scalar_preserves_string_value():
     out = yaml12.parse_yaml("!foo 001")
 
@@ -240,13 +246,8 @@ def test_tagged_scalar_preserves_string_value():
     assert isinstance(out.value, str)
 
 
-def test_non_specific_tag_scalar_returns_tagged_without_handler():
-    out = yaml12.parse_yaml("! 001")
-
-    assert isinstance(out, yaml12.Yaml)
-    assert out.tag == "!"
-    assert out.value == "001"
-    assert isinstance(out.value, str)
+def test_non_specific_tag_requests_default_node_type() -> None:
+    assert yaml12.parse_yaml("! [! 001, ! {x: 1}]") == ["001", {"x": 1}]
 
 
 def test_non_specific_tag_scalar_with_handler_overrides_value():
