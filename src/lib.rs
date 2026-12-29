@@ -1329,15 +1329,6 @@ fn py_to_yaml<'a>(
         return Ok(Yaml::Value(Scalar::Null));
     }
 
-    if let Ok(wrapper) = obj.cast::<YamlNode>() {
-        let wrapper = wrapper.borrow();
-        let inner = py_to_yaml(py, wrapper.value.bind(py), arena, in_key)?;
-        return match &wrapper.tag {
-            Some(tag) => apply_tag(tag.bind(py).to_str()?, inner, in_key),
-            None => Ok(inner),
-        };
-    }
-
     if obj.is_exact_instance_of::<PyBool>() {
         let b: bool = obj.extract()?;
         return Ok(Yaml::Value(Scalar::Boolean(b)));
@@ -1393,6 +1384,15 @@ fn py_to_yaml<'a>(
             values.push(py_to_yaml(py, &item, arena, in_key)?);
         }
         return Ok(Yaml::Sequence(values));
+    }
+
+    if let Ok(wrapper) = obj.cast::<YamlNode>() {
+        let wrapper = wrapper.borrow();
+        let inner = py_to_yaml(py, wrapper.value.bind(py), arena, in_key)?;
+        return match &wrapper.tag {
+            Some(tag) => apply_tag(tag.bind(py).to_str()?, inner, in_key),
+            None => Ok(inner),
+        };
     }
 
     if let Ok(seq) = obj.cast::<PySequence>() {
