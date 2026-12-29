@@ -531,6 +531,11 @@ item: !<gizmo> foo
 parsed["item"].tag  # verbatim tag, not expanded
 ```
 
+Handlers match the decoded name. For example, `!<tag:example.com,2026:caf%C3%A9>`
+matches a handler named `"tag:example.com,2026:café"`. The parser still
+rejects some non-ASCII characters in tag names, including those encoded
+with three or four UTF-8 bytes. This restriction does not apply to values.
+
 ### Core schema tags
 
 By default, `!!` expands to `tag:yaml.org,2002:`. The tags `!!str`,

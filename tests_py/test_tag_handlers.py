@@ -314,6 +314,15 @@ def test_handlers_match_resolved_names() -> None:
     assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b", ["x"], ["y"]]
 
 
+def test_utf8_escapes_in_tag_prefix_and_suffix() -> None:
+    text = "%TAG !e! tag:example.com,2026:r%C3%A9\n---\n!e!sum%C3%A9 value"
+    handlers = {"tag:example.com,2026:résumé": str.upper}
+    assert yaml12.parse_yaml(text, handlers=handlers) == "VALUE"
+    tagged = yaml12.parse_yaml(text)
+    assert tagged.tag == "!<tag:example.com,2026:r%C3%A9sum%C3%A9>"
+    assert yaml12.parse_yaml(yaml12.format_yaml(tagged)) == tagged
+
+
 def test_tagged_scalar_preserves_string_value():
     out = yaml12.parse_yaml("!foo 001")
 
