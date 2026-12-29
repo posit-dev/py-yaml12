@@ -22,27 +22,115 @@ struct Collection<'a> {
     height: usize,
 }
 
-fn resolve_scalar<'a>(
-    value: Cow<'a, str>,
-    style: ScalarStyle,
-    tag: Option<Cow<'a, Tag>>,
-    handle_bang: bool,
-    mark: Marker,
-) -> Result<Yaml<'a>, ScanError> {
-    let Some(mut tag) = tag else {
-        return Ok(Yaml::Value(implicit_scalar(value, style)));
+/// Borrow only the tags while the parser runs without the GIL. Python
+/// callbacks run after the entire requested stream has been validated.
+#[derive(Default)]
+pub(crate) struct HandlerTags<'a> {
+    bang: bool,
+    scalars: Vec<&'a Tag>,
+    integer: Option<&'a Tag>,
+}
+
+impl<'a> HandlerTags<'a> {
+    pub(crate) fn new(tags: impl Iterator<Item = &'a Tag>) -> Self {
+        let mut handlers = Self::default();
+        for tag in tags {
+            if tag.is_yaml_core_schema() {
+                if tag.suffix == "int" {
+                    handlers.integer = Some(tag);
+                }
+                handlers.scalars.push(tag);
+            } else if tag.suffix == "!" {
+                handlers.bang = true;
+            }
+        }
+        handlers
+    }
+
+    fn get(&self, kind: &str) -> Option<&'a Tag> {
+        self.scalars.iter().copied().find(|t| t.suffix == kind)
+    }
+
+    fn resolve_scalar(
+        &self,
+        value: Cow<'a, str>,
+        style: ScalarStyle,
+        tag: Option<Cow<'a, Tag>>,
+        mark: Marker,
+    ) -> Result<Yaml<'a>, ScanError> {
+        if let Some(mut tag) = tag {
+            tags::resolve(&mut tag, "scalar").map_err(|err| ScanError::new_str(mark, &err))?;
+            let kind = if tag.is_yaml_core_schema() {
+                tag.suffix.as_str()
+            } else if tag.suffix == "!" && !self.bang {
+                "str"
+            } else {
+                let string = Yaml::Value(Scalar::String(value));
+                return Ok(Yaml::Tagged(tag, Box::new(string)));
+            };
+            if let Some(handler) = self.get(kind) {
+                return Ok(handled_scalar(value, handler));
+            }
+            return explicit_scalar(value, kind)
+                .map(Yaml::Value)
+                .ok_or_else(|| ScanError::new_str(mark, "invalid YAML scalar value"));
+        }
+        if self.scalars.is_empty() {
+            return Ok(Yaml::Value(implicit_scalar(value, style)));
+        }
+
+        // An integer handler sees all digits, even outside the i64 range.
+        if let Some(tag) = self.integer {
+            if style == ScalarStyle::Plain && is_core_schema_integer(&value) {
+                return Ok(handled_scalar(value, tag));
+            }
+        }
+        // Classify once, keeping the original buffer for strings and callbacks.
+        let (kind, parsed) = match implicit_scalar(Cow::Borrowed(&value), style) {
+            Scalar::Integer(i) => ("int", Some(Scalar::Integer(i))),
+            Scalar::FloatingPoint(f) => ("float", Some(Scalar::FloatingPoint(f))),
+            Scalar::Boolean(b) => ("bool", Some(Scalar::Boolean(b))),
+            Scalar::Null => ("null", Some(Scalar::Null)),
+            Scalar::String(_) => ("str", None),
+        };
+        Ok(match self.get(kind) {
+            Some(tag) => handled_scalar(value, tag),
+            None => Yaml::Value(parsed.unwrap_or(Scalar::String(value))),
+        })
+    }
+}
+
+fn handled_scalar<'a>(value: Cow<'a, str>, tag: &'a Tag) -> Yaml<'a> {
+    // This parser uses a borrowed "~" for an omitted value and
+    // an owned string for a literal tilde.
+    let text = match value {
+        Cow::Borrowed("~") => Cow::Borrowed(""),
+        _ => value,
     };
-    tags::resolve(&mut tag, "scalar").map_err(|err| ScanError::new_str(mark, &err))?;
-    if tag.is_yaml_core_schema() {
-        let scalar = explicit_scalar(value, &tag.suffix)
-            .ok_or_else(|| ScanError::new_str(mark, "invalid YAML scalar value"))?;
-        return Ok(Yaml::Value(scalar));
+    // Compare handled keys by resolved tag and decoded text, independent
+    // of quoting and explicit tag spelling.
+    Yaml::Representation(text, ScalarStyle::Plain, Some(Cow::Borrowed(tag)))
+}
+
+/// Check for YAML 1.2 core-schema integer syntax without parsing the value.
+pub(crate) fn is_core_schema_integer(string: &str) -> bool {
+    let decimal = string
+        .strip_prefix('+')
+        .or_else(|| string.strip_prefix('-'))
+        .unwrap_or(string);
+    if !decimal.is_empty() && decimal.bytes().all(|byte| byte.is_ascii_digit()) {
+        return true;
     }
-    let string = Yaml::Value(Scalar::String(value));
-    if tag.suffix == "!" && !handle_bang {
-        return Ok(string);
+
+    if let Some(octal) = string.strip_prefix("0o") {
+        return !octal.is_empty() && octal.bytes().all(|byte| matches!(byte, b'0'..=b'7'));
     }
-    Ok(Yaml::Tagged(tag, Box::new(string)))
+
+    if let Some(hexadecimal) = string.strip_prefix("0x") {
+        return !hexadecimal.is_empty() && hexadecimal.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+
+    false
 }
 
 fn implicit_scalar(value: Cow<'_, str>, style: ScalarStyle) -> Scalar<'_> {
@@ -78,7 +166,7 @@ pub(crate) fn explicit_scalar<'a>(value: Cow<'a, str>, kind: &str) -> Option<Sca
 pub(crate) fn load<'a>(
     mut parser: Parser<'a, impl Input>,
     multi: bool,
-    handle_bang: bool,
+    handlers: &HandlerTags<'a>,
 ) -> Result<Vec<Yaml<'a>>, ScanError> {
     let mut docs = Vec::new();
     let mut stack: Vec<Collection<'a>> = Vec::new();
@@ -110,7 +198,7 @@ pub(crate) fn load<'a>(
                 continue
             }
             Event::Scalar(value, style, anchor, tag) => {
-                let node = resolve_scalar(value, style, tag, handle_bang, mark)?;
+                let node = handlers.resolve_scalar(value, style, tag, mark)?;
                 let height = 1 + usize::from(matches!(node, Yaml::Tagged(..)));
                 (node, anchor, mark, 1, height)
             }
@@ -129,7 +217,7 @@ pub(crate) fn load<'a>(
                     tags::resolve(t, kind).map_err(|err| ScanError::new_str(mark, &err))?;
                 }
                 let tag =
-                    tag.filter(|t| !t.is_yaml_core_schema() && (t.suffix != "!" || handle_bang));
+                    tag.filter(|t| !t.is_yaml_core_schema() && (t.suffix != "!" || handlers.bang));
                 open_depth += 1 + usize::from(tag.is_some());
                 stack.push(Collection {
                     node: if is_seq {

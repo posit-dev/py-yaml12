@@ -10,6 +10,31 @@ pub(crate) fn verbatim(name: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+fn is_scalar(suffix: &str) -> bool {
+    matches!(suffix, "str" | "bool" | "null" | "int" | "float")
+}
+
+/// Only scalar handlers participate in implicit resolution. Other handlers
+/// are looked up by their full resolved name when converting tagged nodes.
+pub(crate) fn handler(name: &str) -> Tag {
+    let name = if let Some(suffix) = name.strip_prefix("!!") {
+        Cow::Owned(format!("{PREFIX}{suffix}"))
+    } else {
+        Cow::Borrowed(verbatim(name).unwrap_or(name))
+    };
+    if let Some(kind) = name.strip_prefix(PREFIX).filter(|s| is_scalar(s)) {
+        Tag {
+            handle: PREFIX.into(),
+            suffix: kind.into(),
+        }
+    } else {
+        Tag {
+            handle: String::new(),
+            suffix: name.into_owned(),
+        }
+    }
+}
+
 /// A %TAG directive can split a name anywhere. Use the core handle only
 /// for the seven built-in tags. Keep the full resolved name for handlers.
 pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
@@ -25,7 +50,7 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
         }
     }
     let expected = match tag.suffix.as_str() {
-        "str" | "bool" | "null" | "int" | "float" => "scalar",
+        suffix if is_scalar(suffix) => "scalar",
         "map" => "mapping",
         "seq" => "sequence",
         _ => {
