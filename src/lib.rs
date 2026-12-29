@@ -14,7 +14,7 @@ use pyo3::types::{
 use pyo3::Bound;
 use pyo3::IntoPyObjectExt;
 use saphyr::{Mapping, Scalar, Tag, Yaml};
-use saphyr_parser::{Input, Parser};
+use saphyr_parser::{Input, Parser, ScalarStyle};
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
@@ -988,8 +988,8 @@ fn load_parser<'a>(
     release_gil: bool,
     handlers: &'a HandlerRegistry,
 ) -> Result<Vec<Yaml<'a>>> {
-    let tags = loader::HandlerTags::new(handlers.keys());
-    let load = move || loader::load(parser, multi, &tags);
+    let tags = handlers.keys();
+    let load = move || loader::load(parser, multi, tags);
     let result = if release_gil { py.detach(load) } else { load() };
     result.map_err(|err| PyValueError::new_err(format!("YAML parse error: {err}")))
 }
@@ -1023,7 +1023,8 @@ fn yaml_to_py(
             let handled = handlers[tag.as_ref()].call1(py, (text.as_ref(),))?;
             handler_result(py, handled, is_key)
         }
-        Yaml::Alias(_) | Yaml::BadValue | Yaml::Representation(_, _, None) => {
+        Yaml::BadValue => Err(PyValueError::new_err("unresolved YAML alias")),
+        Yaml::Alias(_) | Yaml::Representation(_, _, None) => {
             unreachable!("only handled scalars keep their representation")
         }
     }
@@ -1488,8 +1489,9 @@ fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
         Yaml::Value(scalar) if core || in_key => {
             let text = emitter::scalar_text(scalar);
             if core {
-                let scalar = loader::explicit_scalar(text, &tag.suffix)
-                    .ok_or_else(|| PyValueError::new_err("invalid YAML scalar value"))?;
+                let scalar =
+                    Scalar::parse_from_cow_and_metadata(text, ScalarStyle::Plain, Some(&tag))
+                        .ok_or_else(|| PyValueError::new_err("invalid YAML scalar value"))?;
                 return Ok(Yaml::Value(scalar));
             }
             Yaml::Value(Scalar::String(text))
