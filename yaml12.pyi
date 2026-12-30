@@ -38,8 +38,8 @@ class Yaml:
     Args:
         value (object): The wrapped value.
         tag (str | None): The YAML tag, or `None` for an untagged value. Simple
-            local tag names are stored with a leading `!`: both `"gizmo"` and
-            `"!<gizmo>"` become `"!gizmo"`.
+            names such as `"gizmo"` become local tags (`"!gizmo"`). A verbatim
+            tag such as `"!<gizmo>"` remains distinct.
 
     Examples:
         >>> Yaml("1 + x", "!expr")

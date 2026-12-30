@@ -231,6 +231,32 @@ def test_handlers_accept_core_shorthand_keys():
     )
 
 
+def test_handlers_match_resolved_names() -> None:
+    text = "[!gizmo a, !<gizmo> b, !!set {x}, !<tag:yaml.org,2002:set> {y}]"
+    handlers = {"!gizmo": str.upper, "gizmo": str, "tag:yaml.org,2002:set": list}
+    assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b", ["x"], ["y"]]
+    encoded = yaml12.format_yaml(yaml12.parse_yaml(text))
+    assert yaml12.parse_yaml(encoded, handlers=handlers) == ["A", "b", ["x"], ["y"]]
+
+
+def test_verbatim_handler_key_decodes_escapes_once() -> None:
+    text = "[!<foo%20bar> a, !<foo%2520bar> b]"
+    first, second = yaml12.parse_yaml(text)
+    handlers = {first.tag: str.upper, "foo%20bar": str}
+    assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b"]
+    with pytest.raises(ValueError, match="duplicate handler"):
+        yaml12.parse_yaml(text, handlers={second.tag: str, "foo%20bar": str})
+
+
+def test_utf8_escapes_in_tag_prefix_and_suffix() -> None:
+    text = "%TAG !e! tag:example.com,2026:caf%C3%A9/\n---\n!e!%E2%82%AC%F0%9F%94%91 value"
+    handlers = {"tag:example.com,2026:café/€🔑": str.upper}
+    assert yaml12.parse_yaml(text, handlers=handlers) == "VALUE"
+    tagged = yaml12.parse_yaml(text)
+    assert tagged.tag == "!<tag:example.com,2026:caf%C3%A9/%E2%82%AC%F0%9F%94%91>"
+    assert yaml12.parse_yaml(yaml12.format_yaml(tagged)) == tagged
+
+
 def test_tagged_scalar_preserves_string_value():
     out = yaml12.parse_yaml("!foo 001")
 
@@ -240,13 +266,8 @@ def test_tagged_scalar_preserves_string_value():
     assert isinstance(out.value, str)
 
 
-def test_non_specific_tag_scalar_returns_tagged_without_handler():
-    out = yaml12.parse_yaml("! 001")
-
-    assert isinstance(out, yaml12.Yaml)
-    assert out.tag == "!"
-    assert out.value == "001"
-    assert isinstance(out.value, str)
+def test_non_specific_tag_requests_default_node_type() -> None:
+    assert yaml12.parse_yaml("! [! 001, ! {x: 1}]") == ["001", {"x": 1}]
 
 
 def test_non_specific_tag_scalar_with_handler_overrides_value():
