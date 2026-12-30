@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import textwrap
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -209,7 +210,7 @@ def test_timestamp_and_binary_tags_with_handlers():
     yaml_text = textwrap.dedent(
         """
         - !!timestamp 2025-01-01
-        - !!timestamp 2025-01-01 21:59:43.10-05:00
+        - !!timestamp 2025-01-01 21:59:43.100-05:00
         - !!binary UiBpcyBBd2Vzb21l
         """
     )
@@ -217,21 +218,21 @@ def test_timestamp_and_binary_tags_with_handlers():
     assert isinstance(parsed[0], Yaml) and parsed[0].tag.endswith("timestamp")
     assert isinstance(parsed[2], Yaml) and parsed[2].tag.endswith("binary")
 
-    def ts_handler(value):
-        return str(value) + "Z"
-
-    def binary_handler(value):
-        return base64.b64decode(str(value))
+    def as_utc(value: str) -> datetime:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
 
     converted = yaml12.parse_yaml(
         yaml_text,
         handlers={
-            "!!timestamp": ts_handler,
-            "!!binary": binary_handler,
+            "!!timestamp": as_utc,
+            "!!binary": base64.b64decode,
         },
     )
-    assert converted[0] == "2025-01-01Z"
-    assert converted[1].endswith("-05:00Z")
+    assert converted[0].isoformat() == "2025-01-01T00:00:00+00:00"
+    assert converted[1].isoformat() == "2025-01-02T02:59:43.100000+00:00"
     assert converted[2] == b"R is Awesome"
 
 
