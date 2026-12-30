@@ -63,6 +63,8 @@ def test_keys_that_compare_equal_in_python_are_rejected() -> None:
         ("key", yaml12.Yaml("key", "!!str")),
         (16, yaml12.Yaml("0x10", "!!int")),
         ("12", yaml12.Yaml(12, "!")),
+        (yaml12.Yaml({yaml12.Yaml("a", "!"): 1}), yaml12.Yaml({"a": 1})),
+        (yaml12.Yaml({"a": yaml12.Yaml(1, "!")}), yaml12.Yaml({"a": "1"})),
         ((yaml12.Yaml("a", "!"), "b"), ("a", yaml12.Yaml("b", "!"))),
         (yaml12.Yaml("1", "!id"), yaml12.Yaml(1, "!id")),
         ((1,), yaml12.Yaml([yaml12.Yaml("1", "!!int")])),
