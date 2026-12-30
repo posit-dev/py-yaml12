@@ -424,9 +424,96 @@ assert key.tag == "!k" and key.value == "tagged-key" and reparsed[key] == "v"
 
 ## Serializing custom Python objects
 
-You can opt into richer domain types by tagging your own objects on
-emit and supplying a handler on parse. Here is a round-trip for a
-dataclass:
+### Plain mappings
+
+Suppose you keep an academic calendar in a YAML file. You'd like to
+edit it by hand and use Python's date arithmetic to adjust term dates.
+
+```{python}
+from yaml12 import parse_yaml
+
+data = parse_yaml("""
+spring:
+  start: 2026-01-12
+  end: 2026-05-08
+fall:
+  start: 2026-08-24
+  end: 2026-12-11
+""")
+print(data["spring"])
+```
+
+`yaml12` reads these dates as strings. A dataclass's type annotations
+don't convert them, so we'll use `date.fromisoformat()` to build each
+`Term`. The dataclass checks that the dates are in order.
+
+```{python}
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+
+@dataclass(frozen=True)
+class Term:
+    start: date
+    end: date
+
+    def __post_init__(self) -> None:
+        if self.start > self.end:
+            raise ValueError("A term cannot end before it starts.")
+
+def as_term(*, start: str, end: str) -> Term:
+    return Term(date.fromisoformat(start), date.fromisoformat(end))
+
+calendar = {name: as_term(**dates) for name, dates in data.items()}
+print(calendar["spring"])
+```
+
+`as_term(**dates)` passes the keys of each mapping as keyword arguments.
+If someone misspells `end` or adds a field, Python raises `TypeError`.
+If they mistype the year and enter `2025-05-08` for the end of the
+spring term, `Term` raises `ValueError`.
+
+Let's extend the spring term by a week. `replace()` creates a new
+`Term` and runs the same check on the updated dates.
+
+```{python}
+spring = calendar["spring"]
+calendar["spring"] = replace(spring, end=spring.end + timedelta(weeks=1))
+assert calendar["spring"].end == date(2026, 5, 15)
+```
+
+To write the calendar back to YAML, convert the dates to strings with
+`isoformat()`. The file only needs the term names and dates.
+
+```{python}
+from yaml12 import format_yaml
+
+updated = {
+    name: {"start": term.start.isoformat(), "end": term.end.isoformat()}
+    for name, term in calendar.items()
+}
+print(format_yaml(updated))
+```
+
+We can check that we get the same terms back after saving the file.
+
+```{python}
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from yaml12 import read_yaml, write_yaml
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "calendar.yaml"
+    write_yaml(updated, path)
+    restored = {name: as_term(**dates) for name, dates in read_yaml(path).items()}
+
+assert restored == calendar
+```
+
+### Tagged mappings
+
+You can also use a tag to tell the reader which class to construct.
+Here we tag each server with `!server` and supply a handler when
+parsing the YAML.
 
 ```{python}
 from dataclasses import dataclass, asdict

@@ -101,6 +101,9 @@ assert parse_yaml(yaml_1_2) == {
 }
 ```
 
+The [academic calendar example](tags-anchors-and-advanced-yaml.qmd#plain-mappings)
+shows how to convert strings like `"2026-01-07"` to Python `date` objects.
+
 See the [YAML 1.2
 changes](https://yaml.org/spec/1.2.2/ext/changes/) for the full
 specification-level list.
