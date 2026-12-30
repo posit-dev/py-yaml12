@@ -231,8 +231,8 @@ def test_timestamp_and_binary_tags_with_handlers():
             "!!binary": base64.b64decode,
         },
     )
-    assert converted[0] == datetime(2025, 1, 1, tzinfo=timezone.utc)
-    assert converted[1] == datetime(2025, 1, 2, 2, 59, 43, 100000, tzinfo=timezone.utc)
+    assert converted[0].isoformat() == "2025-01-01T00:00:00+00:00"
+    assert converted[1].isoformat() == "2025-01-02T02:59:43.100000+00:00"
     assert converted[2] == b"R is Awesome"
 
 
