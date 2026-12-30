@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import textwrap
+from collections import UserDict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -53,6 +54,60 @@ def test_keys_that_compare_equal_in_python_are_rejected() -> None:
         yaml12.parse_yaml(
             "!upper key: first\nKEY: last", handlers={"!upper": str.upper}
         )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("key", yaml12.Yaml("key")),
+        ("key", yaml12.Yaml("key", "!!str")),
+        (16, yaml12.Yaml("0x10", "!!int")),
+        ("12", yaml12.Yaml(12, "!")),
+        (yaml12.Yaml({yaml12.Yaml("a", "!"): 1}), yaml12.Yaml({"a": 1})),
+        (yaml12.Yaml({"a": yaml12.Yaml(1, "!")}), yaml12.Yaml({"a": "1"})),
+        ((yaml12.Yaml("a", "!"), "b"), ("a", yaml12.Yaml("b", "!"))),
+        (yaml12.Yaml("1", "!id"), yaml12.Yaml(1, "!id")),
+        ((1,), yaml12.Yaml([yaml12.Yaml("1", "!!int")])),
+    ],
+)
+def test_format_yaml_rejects_equivalent_keys(first: object, second: object) -> None:
+    mapping = {first: "one", second: "two"}
+    assert len(mapping) == 2
+    with pytest.raises(ValueError, match="duplicate mapping key"):
+        yaml12.format_yaml(mapping)
+
+
+def test_format_yaml_preserves_non_specific_tags_in_keys() -> None:
+    key = yaml12.Yaml("abc", "!")
+    text = yaml12.format_yaml({key: 1, (key,): 2})
+    assert yaml12.parse_yaml(text, handlers={"!": str.upper}) == {
+        "ABC": 1,
+        yaml12.Yaml(["ABC"]): 2,
+    }
+
+
+def test_write_yaml_validates_keys_before_replacing_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "data.yaml"
+    path.write_text("original", encoding="utf-8")
+    mapping = UserDict({"x": 1, yaml12.Yaml("x", "!!str"): 2})
+    with pytest.raises(ValueError, match="duplicate mapping key"):
+        yaml12.write_yaml(mapping, path)
+    with pytest.raises(ValueError, match="invalid YAML scalar"):
+        yaml12.write_yaml({yaml12.Yaml(1.0, "!!int"): "value"}, path)
+    assert path.read_text(encoding="utf-8") == "original"
+
+
+def test_format_yaml_round_trips_distinct_resolved_keys() -> None:
+    mapping = {
+        "1": "string",
+        yaml12.Yaml("1", "!!int"): "integer",
+        yaml12.Yaml("1", "!id"): "custom",
+    }
+    assert yaml12.parse_yaml(yaml12.format_yaml(mapping)) == {
+        "1": "string",
+        1: "integer",
+        yaml12.Yaml("1", "!id"): "custom",
+    }
 
 
 def test_sequence_key_returns_mapping_key():

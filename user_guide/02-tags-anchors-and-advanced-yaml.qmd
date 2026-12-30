@@ -232,10 +232,20 @@ parsed = parse_yaml('1: integer\n"1": string')
 assert parsed == {1: "integer", "1": "string"}
 ```
 
+`format_yaml()` and `write_yaml()` check for duplicate YAML keys too.
+For example, a Python dict can contain both `"x"` and `Yaml("x", "!!str")`,
+but both would write the same string key. The writers raise `ValueError`
+before writing any output. YAML distinguishes `true` and `1` even though
+Python considers them equal.
+
 ### Tagged mapping keys
 
 Handlers run on keys too, so a handler can turn tagged keys into
 friendly Python keys before they are wrapped.
+
+The writers preserve a bare `!` for handlers. When checking for duplicate
+keys they use the default reader’s interpretation, so `Yaml(12, "!")`
+and `"12"` count as the same key.
 
 ```{python}
 handlers = {"!upper": str.upper}
@@ -345,13 +355,18 @@ out = buf.getvalue()
 assert out == "---\n!expr 1 + x\n"
 ```
 
-`Yaml` treats a simple name as a local tag. Use verbatim syntax to
-keep a name without the leading `!`.
+`Yaml` trims whitespace around a tag and treats a simple name as a
+local tag. Use verbatim syntax to keep a name without the leading `!`.
 
 ```{python}
 assert Yaml(None, "gizmo").tag == "!gizmo"
 assert Yaml(None, "!<gizmo>").tag == "!<gizmo>"
 ```
+
+The writers apply built-in tags and emit the resulting value without a
+redundant tag. For example, `Yaml("0x10", "!!int")` writes the integer
+`16`. A value that doesn’t match its tag, such as `Yaml(1.0, "!!int")`
+or `Yaml([1, 2], "!!map")`, raises `ValueError`.
 
 Tagged collections or mapping keys work the same way:
 

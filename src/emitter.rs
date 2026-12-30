@@ -68,6 +68,18 @@ fn special_floating_point(value: f64) -> Option<&'static str> {
     }
 }
 
+/// Text a scalar tag applies to, without string quotes or escaping.
+pub(crate) fn scalar_text(scalar: Scalar<'_>) -> Cow<'_, str> {
+    if let Scalar::String(text) = scalar {
+        return text;
+    }
+    let mut text = String::new();
+    YamlEmitter::new(&mut text)
+        .emit_node(&Yaml::Value(scalar))
+        .expect("writing a scalar to String cannot fail");
+    Cow::Owned(text)
+}
+
 enum Escape {
     Short(&'static str),
     Unicode,

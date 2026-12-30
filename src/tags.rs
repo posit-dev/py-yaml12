@@ -42,6 +42,9 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
     if !tag.is_yaml_core_schema() {
         tag.suffix.insert_str(0, &tag.handle);
         tag.handle.clear();
+        if tag.suffix.is_empty() {
+            return Err("invalid YAML tag `!<>`".into());
+        }
         if tag.suffix.starts_with(PREFIX) {
             tag.handle.push_str(PREFIX);
             tag.suffix.drain(..PREFIX.len());
@@ -76,7 +79,7 @@ fn uri_byte(b: u8) -> bool {
     tag_byte(b) || b"!,[]".contains(&b)
 }
 
-pub(crate) fn is_simple_name(name: &str) -> bool {
+fn is_simple_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -84,6 +87,7 @@ pub(crate) fn is_simple_name(name: &str) -> bool {
 }
 
 pub(crate) fn normalize(tag: &str) -> Cow<'_, str> {
+    let tag = tag.trim();
     if is_simple_name(tag) {
         return Cow::Owned(format!("!{tag}"));
     }
@@ -118,4 +122,56 @@ pub(crate) fn public_name(name: &str) -> Cow<'_, str> {
     }
     verbatim.push('>');
     Cow::Owned(verbatim)
+}
+
+/// Resolve a tag supplied to Yaml using the same rules as a parsed tag.
+pub(crate) fn parse(name: &str, kind: &str) -> Result<Cow<'static, Tag>, String> {
+    let invalid = || format!("invalid YAML tag `{name}`");
+    if name.is_empty() {
+        return Err("tag must not be empty".into());
+    }
+    if matches!(name, "!!" | PREFIX) || name.chars().any(char::is_whitespace) {
+        return Err(invalid());
+    }
+    let mut tag = if let Some(suffix) = name.strip_prefix("!!").filter(|s| s.bytes().all(tag_byte))
+    {
+        Cow::Owned(Tag {
+            handle: PREFIX.into(),
+            suffix: suffix.into(),
+        })
+    } else if name == "!" || can_abbreviate(name) {
+        Cow::Owned(Tag {
+            handle: String::new(),
+            suffix: name.into(),
+        })
+    } else {
+        // Let the parser decode escapes in shorthand and verbatim tags.
+        let spelling = if name.starts_with('!') {
+            Cow::Borrowed(name)
+        } else {
+            Cow::Owned(format!("!<{name}>"))
+        };
+        Cow::Owned(parse_spelling(&spelling)?)
+    };
+    resolve(&mut tag, kind)?;
+    Ok(tag)
+}
+
+pub(crate) fn for_output(name: &str) -> Tag {
+    let name = if name == "!" {
+        Cow::Borrowed(name)
+    } else {
+        public_name(name)
+    };
+    let suffix = if let Some(local) = name.strip_prefix('!') {
+        local.to_owned()
+    } else if let Some(short) = name.strip_prefix(PREFIX) {
+        format!("!{short}")
+    } else {
+        format!("<{name}>")
+    };
+    Tag {
+        handle: "!".into(),
+        suffix,
+    }
 }

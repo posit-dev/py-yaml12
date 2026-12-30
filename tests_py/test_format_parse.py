@@ -61,28 +61,33 @@ def test_format_yaml_preserves_binary_tags():
     assert reparsed.value == payload
 
 
-def test_format_yaml_ignores_core_schema_handles():
-    obj = Yaml(
-        {
-            "scalar": Yaml("bar", "!!seq"),
-            "seq": Yaml([1, 2], "!!map"),
-        },
-        "!custom",
-    )
+def test_format_yaml_resolves_core_tags_to_plain_values() -> None:
+    value = [
+        Yaml("0x10", "!!int"),
+        Yaml(1, "!!str"),
+        Yaml("TRUE", "!!bool"),
+        Yaml([1, 2], "!!%73eq"),
+        Yaml({"x": 3}, "!!map"),
+    ]
+    text = yaml12.format_yaml(value)
+    assert text == yaml12.format_yaml([16, "1", True, [1, 2], {"x": 3}])
 
-    encoded = yaml12.format_yaml(obj)
 
-    assert "!!seq" not in encoded
-    assert "!!map" not in encoded
-    assert "!seq" not in encoded
-    assert "!map" not in encoded
-    assert "!custom" in encoded
-
-    reparsed = yaml12.parse_yaml(encoded)
-    assert isinstance(reparsed, Yaml)
-    assert reparsed.tag == "!custom"
-    assert not isinstance(reparsed.value["scalar"], Yaml)
-    assert not isinstance(reparsed.value["seq"], Yaml)
+@pytest.mark.parametrize(
+    ("value", "tag", "error"),
+    [
+        ("bar", "!!seq", "!!seq.*scalar"),
+        ([1, 2], "!!map", "!!map.*sequence"),
+        ({"x": 1}, "!<tag:yaml.org,2002:seq>", "!!seq.*mapping"),
+        ([1, 2], "!!%69nt", "!!int.*sequence"),
+        ([1, 2], "!<tag:yaml.org,2002:%69nt>", "!!int.*sequence"),
+    ],
+)
+def test_format_yaml_rejects_misplaced_tags(
+    value: object, tag: str, error: str
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        yaml12.format_yaml(Yaml(value, tag))
 
 
 def test_format_yaml_round_trips_multi_document_streams():
@@ -238,9 +243,19 @@ def test_format_yaml_preserves_empty_and_null_keys():
     assert None in reparsed and reparsed[None] == 3
 
 
-def test_format_yaml_rejects_invalid_tag_strings():
+@pytest.mark.parametrize("tag", ["!!", "!<>", "!bad!name"])
+def test_invalid_tag_strings_are_rejected_on_read_and_write(tag: str) -> None:
+    with pytest.raises(ValueError, match="YAML parse error"):
+        yaml12.parse_yaml(f"{tag} value")
     with pytest.raises(ValueError, match="invalid YAML tag"):
-        yaml12.format_yaml(Yaml("value", "!!"))
+        yaml12.format_yaml(Yaml("value", tag))
+
+
+def test_format_yaml_uses_verbatim_syntax_for_a_comma_in_a_tag_suffix() -> None:
+    tag = "tag:yaml.org,2002:x,y"
+    text = yaml12.format_yaml(Yaml("value", tag))
+    assert text == f"!<{tag}> value"
+    assert yaml12.parse_yaml(text) == Yaml("value", f"!<{tag}>")
 
 
 def test_parse_yaml_scalars():
@@ -768,7 +783,7 @@ def test_non_specific_tag_requests_a_string():
 
 
 def test_format_and_parse_roundtrip_verbatim_tag_uris():
-    tagged = Yaml("value", "gizmo")
+    tagged = Yaml("value", " gizmo ")
     encoded = yaml12.format_yaml(tagged)
     assert tagged.tag == "!gizmo"
     assert encoded.startswith("!gizmo ")
