@@ -312,6 +312,17 @@ def test_handlers_match_resolved_names() -> None:
     text = "[!gizmo a, !<gizmo> b, !!set {x}, !<tag:yaml.org,2002:set> {y}]"
     handlers = {"!gizmo": str.upper, "gizmo": str, "tag:yaml.org,2002:set": list}
     assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b", ["x"], ["y"]]
+    encoded = yaml12.format_yaml(yaml12.parse_yaml(text))
+    assert yaml12.parse_yaml(encoded, handlers=handlers) == ["A", "b", ["x"], ["y"]]
+
+
+def test_verbatim_handler_key_decodes_escapes_once() -> None:
+    text = "[!<foo%20bar> a, !<foo%2520bar> b]"
+    first, second = yaml12.parse_yaml(text)
+    handlers = {first.tag: str.upper, "foo%20bar": str}
+    assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b"]
+    with pytest.raises(ValueError, match="duplicate handler"):
+        yaml12.parse_yaml(text, handlers={second.tag: str, "foo%20bar": str})
 
 
 def test_utf8_escapes_in_tag_prefix_and_suffix() -> None:

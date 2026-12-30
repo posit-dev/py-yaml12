@@ -63,6 +63,7 @@ def test_keys_that_compare_equal_in_python_are_rejected() -> None:
         ("key", yaml12.Yaml("key", "!!str")),
         (16, yaml12.Yaml("0x10", "!!int")),
         ("12", yaml12.Yaml(12, "!")),
+        ((yaml12.Yaml("a", "!"), "b"), ("a", yaml12.Yaml("b", "!"))),
         (yaml12.Yaml("1", "!id"), yaml12.Yaml(1, "!id")),
         ((1,), yaml12.Yaml([yaml12.Yaml("1", "!!int")])),
     ],
@@ -72,6 +73,15 @@ def test_format_yaml_rejects_equivalent_keys(first: object, second: object) -> N
     assert len(mapping) == 2
     with pytest.raises(ValueError, match="duplicate mapping key"):
         yaml12.format_yaml(mapping)
+
+
+def test_format_yaml_preserves_non_specific_tags_in_keys() -> None:
+    key = yaml12.Yaml("abc", "!")
+    text = yaml12.format_yaml({key: 1, (key,): 2})
+    assert yaml12.parse_yaml(text, handlers={"!": str.upper}) == {
+        "ABC": 1,
+        yaml12.Yaml(["ABC"]): 2,
+    }
 
 
 def test_write_yaml_validates_keys_before_replacing_the_file(tmp_path: Path) -> None:

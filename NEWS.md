@@ -25,8 +25,8 @@
   handler for `"!"` is registered. For example, `! 12` reads as `"12"`.
 
 - Handlers match resolved tag names. For example, `"gizmo"` matches
-  `!<gizmo>` and `"!gizmo"` matches `!gizmo`. Ambiguous tag names such
-  as `!<!!null>` retain verbatim syntax when written back. Tag names
+  `!<gizmo>` and `"!gizmo"` matches `!gizmo`. `Yaml.tag` keeps `!<gizmo>`
+  distinct from `!gizmo` and `!<!!null>` distinct from `!!null`. Tag names
   support percent-encoded UTF-8, including three- and four-byte characters.
 
 - The readers reject trailing content such as `[a] extra` and treat

@@ -17,7 +17,7 @@ use saphyr::{Mapping, Scalar, Tag, Yaml};
 use saphyr_parser::{Input, Parser, ScalarStyle};
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -101,50 +101,18 @@ fn handler_registry_from_arg(
                 "handler `{name}` must be callable"
             )));
         }
-        if registry
-            .insert(tags::handler(name), handler.unbind())
-            .is_some()
-        {
+        let resolved = tags::handler(name).map_err(PyValueError::new_err)?;
+        if registry.insert(resolved, handler.unbind()).is_some() {
             return Err(PyValueError::new_err(format!("duplicate handler `{name}`")));
         }
     }
     Ok(registry)
 }
 
-fn is_simple_local_tag_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    name.bytes().all(|b| {
-        matches!(
-            b,
-            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-' | b'.'
-        )
-    })
-}
-
-fn normalize_simple_tag_name_for_api<'a>(tag: &'a str) -> Cow<'a, str> {
-    if tag.starts_with('!') || !is_simple_local_tag_name(tag) {
-        Cow::Borrowed(tag)
-    } else {
-        let mut normalized = String::with_capacity(tag.len() + 1);
-        normalized.push('!');
-        normalized.push_str(tag);
-        Cow::Owned(normalized)
-    }
-}
-
 fn builtins_id(py: Python<'_>) -> Result<&Py<PyAny>> {
     BUILTINS_ID.get_or_try_init(py, || -> Result<_> {
         Ok(PyModule::import(py, "builtins")?.getattr("id")?.unbind())
     })
-}
-
-fn normalize_yaml_node_tag<'a>(tag: &'a str) -> Cow<'a, str> {
-    let normalized_input = tags::verbatim(tag)
-        .filter(|name| tags::can_abbreviate(name))
-        .unwrap_or(tag);
-    normalize_simple_tag_name_for_api(normalized_input)
 }
 
 fn freeze_for_yaml_hash(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Result<Py<PyAny>> {
@@ -251,8 +219,8 @@ fn freeze_for_yaml_hash(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Result<Py<PyA
 /// Args:
 ///     value (object): The wrapped value.
 ///     tag (str | None): The YAML tag, or `None` for an untagged value. Simple
-///         local tag names are stored with a leading `!`: both `"gizmo"` and
-///         `"!<gizmo>"` become `"!gizmo"`.
+///         names such as `"gizmo"` become local tags (`"!gizmo"`). A verbatim
+///         tag such as `"!<gizmo>"` remains distinct.
 ///
 /// Examples:
 ///     >>> Yaml("1 + x", "!expr")
@@ -273,7 +241,7 @@ impl YamlNode {
             None => None,
             Some(tag_obj) => {
                 let text = tag_obj.bind(py).to_str()?;
-                let normalized = normalize_yaml_node_tag(text);
+                let normalized = tags::normalize(text);
                 if normalized.as_ref() == text {
                     Some(tag_obj)
                 } else {
@@ -1378,7 +1346,7 @@ fn py_to_yaml<'a>(
                 return Err(PyValueError::new_err("duplicate mapping key"));
             }
         }
-        return Ok(Yaml::Mapping(mapping));
+        return checked_mapping(mapping);
     }
 
     if let Ok(list) = obj.cast::<PyList>() {
@@ -1439,7 +1407,7 @@ fn py_to_yaml<'a>(
                 return Err(PyValueError::new_err("duplicate mapping key"));
             }
         }
-        return Ok(Yaml::Mapping(mapping));
+        return checked_mapping(mapping);
     }
 
     if obj.is_instance(sequence_cls.bind(py))?
@@ -1473,6 +1441,47 @@ fn py_to_yaml<'a>(
     Err(PyTypeError::new_err("unsupported type for YAML conversion"))
 }
 
+// A bare ! is visible to handlers, but the default reader drops it. Keep it
+// for emission and compare only keys containing ! a second time without it.
+fn checked_mapping(mapping: Mapping<'_>) -> Result<Yaml<'_>> {
+    if mapping.len() > 1 {
+        let mut seen = HashSet::new();
+        for key in mapping.keys().filter(|key| has_bare_tag(key)) {
+            let plain = without_bare_tags(key);
+            if mapping.contains_key(&plain) || !seen.insert(plain) {
+                return Err(PyValueError::new_err("duplicate mapping key"));
+            }
+        }
+    }
+    Ok(Yaml::Mapping(mapping))
+}
+
+fn has_bare_tag(node: &Yaml<'_>) -> bool {
+    match node {
+        Yaml::Tagged(tag, inner) => tag.suffix.is_empty() || has_bare_tag(inner),
+        Yaml::Sequence(items) => items.iter().any(has_bare_tag),
+        Yaml::Mapping(items) => items
+            .iter()
+            .any(|(k, v)| has_bare_tag(k) || has_bare_tag(v)),
+        _ => false,
+    }
+}
+
+fn without_bare_tags<'a>(node: &Yaml<'a>) -> Yaml<'a> {
+    match node {
+        Yaml::Tagged(tag, inner) if tag.suffix.is_empty() => without_bare_tags(inner),
+        Yaml::Tagged(tag, inner) => Yaml::Tagged(tag.clone(), Box::new(without_bare_tags(inner))),
+        Yaml::Sequence(items) => Yaml::Sequence(items.iter().map(without_bare_tags).collect()),
+        Yaml::Mapping(items) => Yaml::Mapping(
+            items
+                .iter()
+                .map(|(k, v)| (without_bare_tags(k), without_bare_tags(v)))
+                .collect(),
+        ),
+        _ => node.clone(),
+    }
+}
+
 fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
     let kind = match node {
         Yaml::Sequence(_) => "sequence",
@@ -1498,7 +1507,7 @@ fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
         }
         _ => node,
     };
-    if core || (in_key && tag.suffix == "!") {
+    if core {
         return Ok(node);
     }
     let output = tags::for_output(&tag.suffix);
