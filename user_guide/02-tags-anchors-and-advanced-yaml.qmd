@@ -560,7 +560,7 @@ from yaml12 import Yaml, parse_yaml
 
 yaml_text = """
 - !!timestamp 2025-01-01
-- !!timestamp 2025-01-01 21:59:43.10-05:00
+- !!timestamp 2025-01-01 21:59:43.100-05:00
 - !!binary UiBpcyBBd2Vzb21l
 """
 parsed = parse_yaml(yaml_text)
@@ -570,25 +570,29 @@ assert all(isinstance(item, Yaml) for item in parsed) and (
 ) == ("tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:binary")
 ```
 
-Handlers can convert these to richer Python types:
+Here we'll treat timestamps without an offset as UTC. When the timestamp
+includes an offset, `astimezone()` converts it to UTC. In this example,
+9:59 p.m. at `-05:00` is 2:59 a.m. the next day in UTC.
 
 ```{python}
 import base64
 from datetime import datetime, timezone
 from yaml12 import parse_yaml
 
-def ts_handler(value):
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=timezone.utc)
-
-def binary_handler(value):
-    return base64.b64decode(str(value))
+def as_utc(value: str) -> datetime:
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 converted = parse_yaml(
     yaml_text,
     handlers={
-        "tag:yaml.org,2002:timestamp": ts_handler,
-        "tag:yaml.org,2002:binary": binary_handler,
+        "!!timestamp": as_utc,
+        "!!binary": base64.b64decode,
     },
 )
-assert isinstance(converted[0], datetime) and isinstance(converted[2], (bytes, bytearray))
+assert converted[0].isoformat() == "2025-01-01T00:00:00+00:00"
+assert converted[1].isoformat() == "2025-01-02T02:59:43.100000+00:00"
+assert converted[2] == b"R is Awesome"
 ```

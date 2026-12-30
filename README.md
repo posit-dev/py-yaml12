@@ -132,29 +132,31 @@ assert docs_in == docs_out
 
 ## Tag handlers
 
-Handlers let you opt into custom behavior for tagged nodes while
-keeping the default parser strict and safe.
+Use `handlers` to tell `parse_yaml()` and `read_yaml()` how to convert
+tagged values. Here `!upper` converts a list of strings to uppercase
+and `!date` turns a string into a Python `date`.
 
 ```python
+from datetime import date
 from yaml12 import parse_yaml
 
 yaml_text = """
 - !upper [rust, python]
-- !expr 6 * 7
+- !date 2026-01-12
 """
 
 handlers = {
-    "!expr": lambda value: eval(value),
     "!upper": lambda value: [x.upper() for x in value],
+    "!date": date.fromisoformat,
 }
 
 doc = parse_yaml(yaml_text, handlers=handlers)
-assert doc == [["RUST", "PYTHON"], 42]
+assert doc == [["RUST", "PYTHON"], date(2026, 1, 12)]
 ```
 
-Handlers for `!!int`, `!!float`, `!!bool`, `!!null`, and `!!str` receive
-the decoded scalar text, even when the tag is implicit. This lets the
-handler preserve precision before conversion to a Python number.
+Handlers also work when `yaml12` infers a tag. Handlers for `!!int`,
+`!!float`, `!!bool`, `!!null`, and `!!str` receive the decoded scalar
+text. Here `Decimal` receives `"1.2300"` and keeps both trailing zeros.
 
 ```python
 from decimal import Decimal
