@@ -17,7 +17,7 @@ use saphyr::{Mapping, Scalar, Tag, Yaml};
 use saphyr_parser::{Input, Parser, ScalarStyle};
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -1336,7 +1336,7 @@ fn py_to_yaml<'a>(
                 return Err(PyValueError::new_err("duplicate mapping key"));
             }
         }
-        return Ok(Yaml::Mapping(mapping));
+        return checked_mapping(mapping);
     }
 
     if let Ok(list) = obj.cast::<PyList>() {
@@ -1397,7 +1397,7 @@ fn py_to_yaml<'a>(
                 return Err(PyValueError::new_err("duplicate mapping key"));
             }
         }
-        return Ok(Yaml::Mapping(mapping));
+        return checked_mapping(mapping);
     }
 
     if obj.is_instance(sequence_cls.bind(py))?
@@ -1431,6 +1431,47 @@ fn py_to_yaml<'a>(
     Err(PyTypeError::new_err("unsupported type for YAML conversion"))
 }
 
+// A bare ! is visible to handlers, but the default reader drops it. Keep it
+// for emission and compare only keys containing ! a second time without it.
+fn checked_mapping(mapping: Mapping<'_>) -> Result<Yaml<'_>> {
+    if mapping.len() > 1 {
+        let mut seen = HashSet::new();
+        for key in mapping.keys().filter(|key| has_bare_tag(key)) {
+            let plain = without_bare_tags(key);
+            if mapping.contains_key(&plain) || !seen.insert(plain) {
+                return Err(PyValueError::new_err("duplicate mapping key"));
+            }
+        }
+    }
+    Ok(Yaml::Mapping(mapping))
+}
+
+fn has_bare_tag(node: &Yaml<'_>) -> bool {
+    match node {
+        Yaml::Tagged(tag, inner) => tag.suffix.is_empty() || has_bare_tag(inner),
+        Yaml::Sequence(items) => items.iter().any(has_bare_tag),
+        Yaml::Mapping(items) => items
+            .iter()
+            .any(|(k, v)| has_bare_tag(k) || has_bare_tag(v)),
+        _ => false,
+    }
+}
+
+fn without_bare_tags<'a>(node: &Yaml<'a>) -> Yaml<'a> {
+    match node {
+        Yaml::Tagged(tag, inner) if tag.suffix.is_empty() => without_bare_tags(inner),
+        Yaml::Tagged(tag, inner) => Yaml::Tagged(tag.clone(), Box::new(without_bare_tags(inner))),
+        Yaml::Sequence(items) => Yaml::Sequence(items.iter().map(without_bare_tags).collect()),
+        Yaml::Mapping(items) => Yaml::Mapping(
+            items
+                .iter()
+                .map(|(k, v)| (without_bare_tags(k), without_bare_tags(v)))
+                .collect(),
+        ),
+        _ => node.clone(),
+    }
+}
+
 fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
     let kind = match node {
         Yaml::Sequence(_) => "sequence",
@@ -1456,7 +1497,7 @@ fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
         }
         _ => node,
     };
-    if core || (in_key && tag.suffix == "!") {
+    if core {
         return Ok(node);
     }
     let output = tags::for_output(&tag.suffix);

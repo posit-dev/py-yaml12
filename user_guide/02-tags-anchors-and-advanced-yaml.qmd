@@ -243,6 +243,10 @@ Python considers them equal.
 Handlers run on keys too, so a handler can turn tagged keys into
 friendly Python keys before they are wrapped.
 
+The writers preserve a bare `!` for handlers. When checking for duplicate
+keys they use the default reader’s interpretation, so `Yaml(12, "!")`
+and `"12"` count as the same key.
+
 ```{python}
 handlers = {"!upper": str.upper}
 result = parse_yaml("!upper key: value", handlers=handlers)
@@ -351,8 +355,8 @@ out = buf.getvalue()
 assert out == "---\n!expr 1 + x\n"
 ```
 
-`Yaml` treats a simple name as a local tag. Use verbatim syntax to
-keep a name without the leading `!`.
+`Yaml` trims whitespace around a tag and treats a simple name as a
+local tag. Use verbatim syntax to keep a name without the leading `!`.
 
 ```{python}
 assert Yaml(None, "gizmo").tag == "!gizmo"
