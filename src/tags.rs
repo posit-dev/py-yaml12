@@ -87,6 +87,7 @@ fn is_simple_name(name: &str) -> bool {
 }
 
 pub(crate) fn normalize(tag: &str) -> Cow<'_, str> {
+    let tag = tag.trim();
     if is_simple_name(tag) {
         return Cow::Owned(format!("!{tag}"));
     }
@@ -125,7 +126,6 @@ pub(crate) fn public_name(name: &str) -> Cow<'_, str> {
 
 /// Resolve a tag supplied to Yaml using the same rules as a parsed tag.
 pub(crate) fn parse(name: &str, kind: &str) -> Result<Cow<'static, Tag>, String> {
-    let name = name.trim();
     let invalid = || format!("invalid YAML tag `{name}`");
     if name.is_empty() {
         return Err("tag must not be empty".into());

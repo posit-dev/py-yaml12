@@ -783,7 +783,7 @@ def test_non_specific_tag_requests_a_string():
 
 
 def test_format_and_parse_roundtrip_verbatim_tag_uris():
-    tagged = Yaml("value", "gizmo")
+    tagged = Yaml("value", " gizmo ")
     encoded = yaml12.format_yaml(tagged)
     assert tagged.tag == "!gizmo"
     assert encoded.startswith("!gizmo ")
