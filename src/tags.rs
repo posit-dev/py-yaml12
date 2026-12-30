@@ -1,13 +1,38 @@
 use saphyr::Tag;
+use saphyr_parser::{Event, Parser};
 use std::borrow::Cow;
 use std::fmt::Write;
 
-pub(crate) const PREFIX: &str = "tag:yaml.org,2002:";
+const PREFIX: &str = "tag:yaml.org,2002:";
 
-pub(crate) fn verbatim(name: &str) -> Option<&str> {
+fn verbatim(name: &str) -> Option<&str> {
     name.strip_prefix("!<")?
         .strip_suffix('>')
         .filter(|s| !s.is_empty())
+}
+
+// A tag on its own yields an empty scalar after the stream and document starts.
+fn parse_spelling(spelling: &str) -> Result<Tag, String> {
+    match Parser::new_from_str(spelling).nth(2) {
+        Some(Ok((Event::Scalar(text, _, _, Some(tag)), _))) if text.is_empty() => {
+            Ok(tag.into_owned())
+        }
+        _ => Err(format!("invalid YAML tag `{spelling}`")),
+    }
+}
+
+/// Handler keys are resolved names unless explicitly written as !! or !<...>.
+pub(crate) fn handler_name(name: &str) -> Result<Cow<'_, str>, String> {
+    if let Some(suffix) = name.strip_prefix("!!") {
+        return Ok(Cow::Owned(format!("{PREFIX}{suffix}")));
+    }
+    if let Some(inner) = verbatim(name) {
+        if inner.contains('%') {
+            return Ok(Cow::Owned(parse_spelling(name)?.suffix));
+        }
+        return Ok(Cow::Borrowed(inner));
+    }
+    Ok(Cow::Borrowed(name))
 }
 
 /// A %TAG directive can split a name anywhere. Use the core handle only
@@ -54,10 +79,29 @@ fn uri_byte(b: u8) -> bool {
     tag_byte(b) || b"!,[]".contains(&b)
 }
 
-pub(crate) fn can_abbreviate(name: &str) -> bool {
+fn is_simple_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+pub(crate) fn normalize(tag: &str) -> Cow<'_, str> {
+    if is_simple_name(tag) {
+        return Cow::Owned(format!("!{tag}"));
+    }
+    Cow::Borrowed(
+        verbatim(tag)
+            .filter(|name| can_abbreviate(name))
+            .unwrap_or(tag),
+    )
+}
+
+fn can_abbreviate(name: &str) -> bool {
     match name.strip_prefix('!').or_else(|| name.strip_prefix(PREFIX)) {
         Some(suffix) => !suffix.is_empty() && suffix.bytes().all(tag_byte),
-        None => name.bytes().all(uri_byte),
+        // Yaml("value", "gizmo") denotes !gizmo, so keep !<gizmo> verbatim.
+        None => !is_simple_name(name) && name.bytes().all(uri_byte),
     }
 }
 
@@ -81,7 +125,6 @@ pub(crate) fn public_name(name: &str) -> Cow<'_, str> {
 
 /// Resolve a tag supplied to Yaml using the same rules as a parsed tag.
 pub(crate) fn parse(name: &str, kind: &str) -> Result<Cow<'static, Tag>, String> {
-    use saphyr_parser::{Event, Parser};
     let name = name.trim();
     let invalid = || format!("invalid YAML tag `{name}`");
     if name.is_empty() {
@@ -108,17 +151,7 @@ pub(crate) fn parse(name: &str, kind: &str) -> Result<Cow<'static, Tag>, String>
         } else {
             Cow::Owned(format!("!<{name}>"))
         };
-        // A tag on its own yields an empty scalar after the stream and
-        // document starts.
-        let Some(Ok((Event::Scalar(text, _, _, Some(tag)), _))) =
-            Parser::new_from_str(&spelling).nth(2)
-        else {
-            return Err(invalid());
-        };
-        if !text.is_empty() {
-            return Err(invalid());
-        }
-        Cow::Owned(tag.into_owned())
+        Cow::Owned(parse_spelling(&spelling)?)
     };
     resolve(&mut tag, kind)?;
     Ok(tag)

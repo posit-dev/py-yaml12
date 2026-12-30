@@ -244,7 +244,7 @@ Scalars can come in three forms: block, quoted, or plain.
 
 `|` starts a **literal** block that keeps newlines; `>` starts a
 **folded** block that joins lines with spaces (except blank/indented
-lines keep breaks). Block scalars always become strings.
+lines keep breaks). Untagged block scalars become strings.
 
 ```yaml
 |
@@ -264,7 +264,7 @@ lines keep breaks). Block scalars always become strings.
 
 ### Quoted scalars
 
-Quoted scalars always become strings. Double quotes interpret escapes
+Untagged quoted scalars become strings. Double quotes interpret escapes
 (`\n`, `\t`, `\\`, `\"`). Single quotes are literal and do not interpret
 escapes, except for `''` which is parsed as a single `'`.
 
@@ -368,9 +368,10 @@ assert parsed == {
 - Indentation defines structure for collections. Sibling elements share
   an indent; children are indented more. YAML 1.2 forbids tabs; use
   spaces.
-- All JSON is valid YAML.
+- When parsing JSON with `yaml12`, object keys must be unique.
 - Sequences stay Python lists; there is no vector "simplification."
-- Block scalars (`|`, `>`) always produce strings.
+- Quoted and block scalars (`|`, `>`) produce strings unless tagged.
+  For example, `!!int "0x10"` produces the integer `16`.
 - Boolean words are `true`/`false` and their `True`/`TRUE` and
   `False`/`FALSE` variants; `null` maps to `None`.
 - Numbers can be signed, scientific, hex (`0x`), octal (`0o`), `.inf`,

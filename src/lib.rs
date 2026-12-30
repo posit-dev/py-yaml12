@@ -101,11 +101,9 @@ fn handler_registry_from_arg(
                 "handler `{name}` must be callable"
             )));
         }
-        let resolved = if let Some(suffix) = name.strip_prefix("!!") {
-            format!("{}{suffix}", tags::PREFIX)
-        } else {
-            tags::verbatim(name).unwrap_or(name).to_owned()
-        };
+        let resolved = tags::handler_name(name)
+            .map_err(PyValueError::new_err)?
+            .into_owned();
         if registry.insert(resolved, handler.unbind()).is_some() {
             return Err(PyValueError::new_err(format!("duplicate handler `{name}`")));
         }
@@ -113,40 +111,10 @@ fn handler_registry_from_arg(
     Ok(registry)
 }
 
-fn is_simple_local_tag_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    name.bytes().all(|b| {
-        matches!(
-            b,
-            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-' | b'.'
-        )
-    })
-}
-
-fn normalize_simple_tag_name_for_api<'a>(tag: &'a str) -> Cow<'a, str> {
-    if tag.starts_with('!') || !is_simple_local_tag_name(tag) {
-        Cow::Borrowed(tag)
-    } else {
-        let mut normalized = String::with_capacity(tag.len() + 1);
-        normalized.push('!');
-        normalized.push_str(tag);
-        Cow::Owned(normalized)
-    }
-}
-
 fn builtins_id(py: Python<'_>) -> Result<&Py<PyAny>> {
     BUILTINS_ID.get_or_try_init(py, || -> Result<_> {
         Ok(PyModule::import(py, "builtins")?.getattr("id")?.unbind())
     })
-}
-
-fn normalize_yaml_node_tag<'a>(tag: &'a str) -> Cow<'a, str> {
-    let normalized_input = tags::verbatim(tag)
-        .filter(|name| tags::can_abbreviate(name))
-        .unwrap_or(tag);
-    normalize_simple_tag_name_for_api(normalized_input)
 }
 
 fn freeze_for_yaml_hash(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Result<Py<PyAny>> {
@@ -253,8 +221,8 @@ fn freeze_for_yaml_hash(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Result<Py<PyA
 /// Args:
 ///     value (object): The wrapped value.
 ///     tag (str | None): The YAML tag, or `None` for an untagged value. Simple
-///         local tag names are stored with a leading `!`: both `"gizmo"` and
-///         `"!<gizmo>"` become `"!gizmo"`.
+///         names such as `"gizmo"` become local tags (`"!gizmo"`). A verbatim
+///         tag such as `"!<gizmo>"` remains distinct.
 ///
 /// Examples:
 ///     >>> Yaml("1 + x", "!expr")
@@ -275,7 +243,7 @@ impl YamlNode {
             None => None,
             Some(tag_obj) => {
                 let text = tag_obj.bind(py).to_str()?;
-                let normalized = normalize_yaml_node_tag(text);
+                let normalized = tags::normalize(text);
                 if normalized.as_ref() == text {
                     Some(tag_obj)
                 } else {

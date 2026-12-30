@@ -202,7 +202,7 @@ def test_tag_directives_and_uri_tags():
         """
     )
     parsed = yaml12.parse_yaml(text_global)
-    assert parsed["item"].tag == "!gizmo"
+    assert parsed["item"].tag == "!<gizmo>"
 
 
 def test_timestamp_and_binary_tags_with_handlers():
