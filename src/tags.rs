@@ -22,7 +22,7 @@ fn parse_spelling(spelling: &str) -> Result<Tag, String> {
 }
 
 /// Handler keys are resolved names unless explicitly written as !! or !<...>.
-pub(crate) fn handler_name(name: &str) -> Result<Cow<'_, str>, String> {
+fn handler_name(name: &str) -> Result<Cow<'_, str>, String> {
     if let Some(suffix) = name.strip_prefix("!!") {
         return Ok(Cow::Owned(format!("{PREFIX}{suffix}")));
     }
@@ -33,6 +33,27 @@ pub(crate) fn handler_name(name: &str) -> Result<Cow<'_, str>, String> {
         return Ok(Cow::Borrowed(inner));
     }
     Ok(Cow::Borrowed(name))
+}
+
+fn is_scalar(suffix: &str) -> bool {
+    matches!(suffix, "str" | "bool" | "null" | "int" | "float")
+}
+
+/// Only scalar handlers participate in implicit resolution. Other handlers
+/// are looked up by their full resolved name when converting tagged nodes.
+pub(crate) fn handler(name: &str) -> Result<Tag, String> {
+    let name = handler_name(name)?;
+    if let Some(kind) = name.strip_prefix(PREFIX).filter(|s| is_scalar(s)) {
+        Ok(Tag {
+            handle: PREFIX.into(),
+            suffix: kind.into(),
+        })
+    } else {
+        Ok(Tag {
+            handle: String::new(),
+            suffix: name.into_owned(),
+        })
+    }
 }
 
 /// A %TAG directive can split a name anywhere. Use the core handle only
@@ -53,7 +74,7 @@ pub(crate) fn resolve(tag: &mut Cow<Tag>, kind: &str) -> Result<(), String> {
         }
     }
     let expected = match tag.suffix.as_str() {
-        "str" | "bool" | "null" | "int" | "float" => "scalar",
+        suffix if is_scalar(suffix) => "scalar",
         "map" => "mapping",
         "seq" => "sequence",
         _ => {

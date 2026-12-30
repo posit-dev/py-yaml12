@@ -81,7 +81,7 @@ fn expand_user_path(obj: &Bound<'_, PyAny>, path: PathBuf) -> Result<PathBuf> {
     expanduser.bind(py).call1((obj,))?.extract()
 }
 
-type HandlerRegistry = HashMap<String, Py<PyAny>>;
+type HandlerRegistry = HashMap<Tag, Py<PyAny>>;
 
 fn handler_registry_from_arg(
     py: Python<'_>,
@@ -101,9 +101,7 @@ fn handler_registry_from_arg(
                 "handler `{name}` must be callable"
             )));
         }
-        let resolved = tags::handler_name(name)
-            .map_err(PyValueError::new_err)?
-            .into_owned();
+        let resolved = tags::handler(name).map_err(PyValueError::new_err)?;
         if registry.insert(resolved, handler.unbind()).is_some() {
             return Err(PyValueError::new_err(format!("duplicate handler `{name}`")));
         }
@@ -407,7 +405,10 @@ impl YamlNode {
 ///     text (str | Iterable[str]): YAML text, or an iterable yielding text chunks.
 ///         Chunks are concatenated exactly as provided (no implicit separators are inserted).
 ///     multi (bool): Return a list of documents when true; otherwise a single document or None for empty input.
-///     handlers (dict[str, Callable] | None): Optional tag handlers for values and keys; matching handlers receive the parsed value.
+///     handlers (dict[str, Callable] | None): Handlers for values and keys.
+///         Scalar handlers receive decoded text. Use `!!int`, `!!float`, `!!bool`,
+///         `!!null`, or `!!str` to handle implicit and explicit scalar tags.
+///         Handlers for tagged collections receive a list or dict.
 ///
 /// Returns:
 ///     object: Parsed value(s): YAML mappings become `dict`, sequences become `list`, and scalars
@@ -532,7 +533,10 @@ fn parse_yaml(
 /// Args:
 ///     path (str | os.PathLike | object with .read): Filesystem path or readable object whose `.read()` returns str/bytes. Filesystem paths beginning with `~` are expanded using `os.path.expanduser()`.
 ///     multi (bool): Return a list of documents when true; otherwise a single document or None for empty input.
-///     handlers (dict[str, Callable] | None): Optional tag handlers for values and keys; matching handlers receive the parsed value.
+///     handlers (dict[str, Callable] | None): Handlers for values and keys.
+///         Scalar handlers receive decoded text. Use `!!int`, `!!float`, `!!bool`,
+///         `!!null`, or `!!str` to handle implicit and explicit scalar tags.
+///         Handlers for tagged collections receive a list or dict.
 ///
 /// Returns:
 ///     object: Parsed value(s): YAML mappings become `dict`, sequences become `list`, and scalars
@@ -801,13 +805,14 @@ or wrap a binary stream with `io.TextIOWrapper(...)`. (writer.write(str) raised 
 #[pyfunction]
 /// Debug helper: pretty-print parsed YAML nodes without converting to Python values.
 fn _dbg_yaml(py: Python<'_>, text: Py<PyAny>) -> Result<()> {
+    let handlers = &HandlerRegistry::new();
     let bound = text.bind(py);
     if let Ok(s) = bound.cast::<PyString>() {
         let src = s.to_str()?;
         if src.is_empty() {
             return Ok(());
         }
-        let docs = load_yaml_documents(py, src, true, &HandlerRegistry::new())?;
+        let docs = load_yaml_documents(py, src, true, handlers)?;
         println!("{docs:#?}");
         return Ok(());
     }
@@ -837,8 +842,7 @@ fn _dbg_yaml(py: Python<'_>, text: Py<PyAny>) -> Result<()> {
             slices.push(slice);
         }
         let release_gil = should_release_gil_for_parse(total_bytes);
-        let docs =
-            load_yaml_documents_slices(py, &slices, true, release_gil, &HandlerRegistry::new())?;
+        let docs = load_yaml_documents_slices(py, &slices, true, release_gil, handlers)?;
         println!("{docs:#?}");
         return Ok(());
     }
@@ -856,7 +860,7 @@ fn _dbg_yaml(py: Python<'_>, text: Py<PyAny>) -> Result<()> {
 
         if let Ok(s) = read_result.cast::<PyString>() {
             let text = s.to_str()?;
-            let docs = load_yaml_documents(py, text, true, &HandlerRegistry::new())?;
+            let docs = load_yaml_documents(py, text, true, handlers)?;
             println!("{docs:#?}");
             return Ok(());
         }
@@ -865,7 +869,7 @@ fn _dbg_yaml(py: Python<'_>, text: Py<PyAny>) -> Result<()> {
             let text = std::str::from_utf8(bytes.as_bytes()).map_err(|err| {
                 PyValueError::new_err(format!("reader.read() returned non-UTF-8 bytes ({err})"))
             })?;
-            let docs = load_yaml_documents(py, text, true, &HandlerRegistry::new())?;
+            let docs = load_yaml_documents(py, text, true, handlers)?;
             println!("{docs:#?}");
             return Ok(());
         }
@@ -923,7 +927,7 @@ fn load_yaml_documents<'a>(
     py: Python<'_>,
     text: &'a str,
     multi: bool,
-    handlers: &HandlerRegistry,
+    handlers: &'a HandlerRegistry,
 ) -> Result<Vec<Yaml<'a>>> {
     load_parser(
         py,
@@ -939,7 +943,7 @@ fn load_yaml_documents_slices<'a>(
     slices: &'a [&'a str],
     multi: bool,
     release_gil: bool,
-    handlers: &HandlerRegistry,
+    handlers: &'a HandlerRegistry,
 ) -> Result<Vec<Yaml<'a>>> {
     let parser = Parser::new_from_iter(slices.iter().flat_map(|s| s.chars()));
     load_parser(py, parser, multi, release_gil, handlers)
@@ -950,10 +954,10 @@ fn load_parser<'a>(
     parser: Parser<'a, impl Input + Send>,
     multi: bool,
     release_gil: bool,
-    handlers: &HandlerRegistry,
+    handlers: &'a HandlerRegistry,
 ) -> Result<Vec<Yaml<'a>>> {
-    let handle_bang = handlers.contains_key("!");
-    let load = move || loader::load(parser, multi, handle_bang);
+    let tags = handlers.keys();
+    let load = move || loader::load(parser, multi, tags);
     let result = if release_gil { py.detach(load) } else { load() };
     result.map_err(|err| PyValueError::new_err(format!("YAML parse error: {err}")))
 }
@@ -983,9 +987,13 @@ fn yaml_to_py(
             }
         }
         Yaml::Tagged(tag, inner) => convert_tagged(py, tag, inner.as_mut(), is_key, handlers),
+        Yaml::Representation(text, _, Some(tag)) => {
+            let handled = handlers[tag.as_ref()].call1(py, (text.as_ref(),))?;
+            handler_result(py, handled, is_key)
+        }
         Yaml::BadValue => Err(PyValueError::new_err("unresolved YAML alias")),
-        Yaml::Alias(_) | Yaml::Representation(..) => {
-            unreachable!("the loader resolves aliases and scalar values")
+        Yaml::Alias(_) | Yaml::Representation(_, _, None) => {
+            unreachable!("only handled scalars keep their representation")
         }
     }
 }
@@ -1072,15 +1080,17 @@ fn convert_tagged(
     handlers: &HandlerRegistry,
 ) -> Result<Py<PyAny>> {
     let value = yaml_to_py(py, node, false, handlers)?;
-    let name = tag.suffix.as_str();
-    if let Some(handler) = handlers.get(name) {
-        let handled = handler.call1(py, (value,))?;
-        if is_key && handler_result_needs_wrap(handled.bind(py))? {
-            return make_yaml_node(py, handled, None);
-        }
-        return Ok(handled);
+    if let Some(handler) = handlers.get(tag) {
+        return handler_result(py, handler.call1(py, (value,))?, is_key);
     }
-    make_yaml_node(py, value, Some(&tags::public_name(name)))
+    make_yaml_node(py, value, Some(&tags::public_name(&tag.suffix)))
+}
+
+fn handler_result(py: Python<'_>, value: Py<PyAny>, is_key: bool) -> Result<Py<PyAny>> {
+    if is_key && handler_result_needs_wrap(value.bind(py))? {
+        return make_yaml_node(py, value, None);
+    }
+    Ok(value)
 }
 
 fn make_yaml_node(py: Python<'_>, value: Py<PyAny>, tag: Option<&str>) -> Result<Py<PyAny>> {
