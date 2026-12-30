@@ -752,9 +752,9 @@ def test_parse_yaml_preserves_tagged_mapping_keys():
 
 
 def test_parse_yaml_round_trips_verbatim_tagged_mapping_key():
-    parsed = yaml12.parse_yaml("!<foo> key: value")
+    parsed = yaml12.parse_yaml("!<foo> key: one\n!foo key: two")
 
-    assert parsed == {Yaml("key", "!foo"): "value"}
+    assert parsed == {Yaml("key", "!<foo>"): "one", Yaml("key", "!foo"): "two"}
     assert yaml12.parse_yaml(yaml12.format_yaml(parsed)) == parsed
 
 
@@ -789,7 +789,7 @@ def test_parse_yaml_canonical_string_tag_forms():
     cases = [
         ("!!str true", "true"),
         ("!str true", Yaml("true", "!str")),
-        ("!<str> true", Yaml("true", "!str")),
+        ("!<str> true", Yaml("true", "!<str>")),
         ("!<!str> true", Yaml("true", "!str")),
         ("!<!!str> true", Yaml("true", "!<!!str>")),
         ("!<tag:yaml.org,2002:str> true", "true"),
