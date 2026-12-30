@@ -16,7 +16,7 @@ use pyo3::IntoPyObjectExt;
 use saphyr::{Mapping, Scalar, Tag, Yaml};
 use saphyr_parser::{Input, Parser, ScalarStyle};
 use std::borrow::Cow;
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
@@ -694,7 +694,7 @@ fn format_yaml(
     let width = width_arg(width)?;
     let bound = value.bind(py);
     let arena = PyStringArena::new();
-    let yaml = py_to_yaml(py, bound, &arena, false)?;
+    let yaml = py_to_yaml(py, bound, &arena, None)?;
     let output = format_yaml_impl(py, &yaml, multi, width)?;
     if multi {
         return Ok(PyString::new(py, output.as_str()).unbind().into_any());
@@ -741,7 +741,7 @@ fn write_yaml(
     let width = width_arg(width)?;
     let bound = value.bind(py);
     let arena = PyStringArena::new();
-    let yaml = py_to_yaml(py, bound, &arena, false)?;
+    let yaml = py_to_yaml(py, bound, &arena, None)?;
     let mut output = format_yaml_impl(py, &yaml, multi, width)?;
     if !multi {
         output.push('\n');
@@ -1288,11 +1288,13 @@ impl PyStringArena {
     }
 }
 
+// A key and all its descendants share a flag that records any bare ! tag.
+// Outside a key there is no flag.
 fn py_to_yaml<'a>(
     py: Python<'_>,
     obj: &Bound<'_, PyAny>,
     arena: &'a PyStringArena,
-    in_key: bool,
+    key: Option<&Cell<bool>>,
 ) -> Result<Yaml<'a>> {
     if obj.is_none() {
         return Ok(Yaml::Value(Scalar::Null));
@@ -1328,21 +1330,23 @@ fn py_to_yaml<'a>(
     }
 
     if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut bare = BareKeys::default();
         let mut mapping = Mapping::with_capacity(dict.len());
         for (key_obj, value_obj) in dict.iter() {
-            let key_yaml = py_to_yaml(py, &key_obj, arena, true)?;
-            let value_yaml = py_to_yaml(py, &value_obj, arena, in_key)?;
+            let key_yaml = py_to_yaml(py, &key_obj, arena, Some(&bare.current))?;
+            let value_yaml = py_to_yaml(py, &value_obj, arena, key)?;
+            bare.check(&key_yaml)?;
             if mapping.insert(key_yaml, value_yaml).is_some() {
                 return Err(PyValueError::new_err("duplicate mapping key"));
             }
         }
-        return checked_mapping(mapping);
+        return bare.finish(mapping, key);
     }
 
     if let Ok(list) = obj.cast::<PyList>() {
         let mut values = Vec::with_capacity(list.len());
         for item in list.iter() {
-            values.push(py_to_yaml(py, &item, arena, in_key)?);
+            values.push(py_to_yaml(py, &item, arena, key)?);
         }
         return Ok(Yaml::Sequence(values));
     }
@@ -1350,16 +1354,16 @@ fn py_to_yaml<'a>(
     if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut values = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
-            values.push(py_to_yaml(py, &item, arena, in_key)?);
+            values.push(py_to_yaml(py, &item, arena, key)?);
         }
         return Ok(Yaml::Sequence(values));
     }
 
     if let Ok(wrapper) = obj.cast::<YamlNode>() {
         let wrapper = wrapper.borrow();
-        let inner = py_to_yaml(py, wrapper.value.bind(py), arena, in_key)?;
+        let inner = py_to_yaml(py, wrapper.value.bind(py), arena, key)?;
         return match &wrapper.tag {
-            Some(tag) => apply_tag(tag.bind(py).to_str()?, inner, in_key),
+            Some(tag) => apply_tag(tag.bind(py).to_str()?, inner, key),
             None => Ok(inner),
         };
     }
@@ -1370,7 +1374,7 @@ fn py_to_yaml<'a>(
             let mut values = Vec::with_capacity(len);
             for idx in 0..len {
                 let item = seq.get_item(idx)?;
-                values.push(py_to_yaml(py, &item, arena, in_key)?);
+                values.push(py_to_yaml(py, &item, arena, key)?);
             }
             return Ok(Yaml::Sequence(values));
         }
@@ -1380,6 +1384,7 @@ fn py_to_yaml<'a>(
     if obj.is_instance(mapping_cls.bind(py))? {
         let items = obj.getattr("items")?.call0()?;
         let iter = PyIterator::from_object(items.as_any())?;
+        let mut bare = BareKeys::default();
         let mut mapping = Mapping::new();
         for item in iter {
             let pair = item?;
@@ -1391,13 +1396,14 @@ fn py_to_yaml<'a>(
                     "mapping items must be (key, value) pairs",
                 ));
             }
-            let key_yaml = py_to_yaml(py, &tuple.get_item(0)?, arena, true)?;
-            let value_yaml = py_to_yaml(py, &tuple.get_item(1)?, arena, in_key)?;
+            let key_yaml = py_to_yaml(py, &tuple.get_item(0)?, arena, Some(&bare.current))?;
+            let value_yaml = py_to_yaml(py, &tuple.get_item(1)?, arena, key)?;
+            bare.check(&key_yaml)?;
             if mapping.insert(key_yaml, value_yaml).is_some() {
                 return Err(PyValueError::new_err("duplicate mapping key"));
             }
         }
-        return checked_mapping(mapping);
+        return bare.finish(mapping, key);
     }
 
     if obj.is_instance(sequence_cls.bind(py))?
@@ -1408,7 +1414,7 @@ fn py_to_yaml<'a>(
         let iter = PyIterator::from_object(obj.as_any())?;
         let mut values = Vec::new();
         for item in iter {
-            values.push(py_to_yaml(py, &item?, arena, in_key)?);
+            values.push(py_to_yaml(py, &item?, arena, key)?);
         }
         return Ok(Yaml::Sequence(values));
     }
@@ -1431,29 +1437,41 @@ fn py_to_yaml<'a>(
     Err(PyTypeError::new_err("unsupported type for YAML conversion"))
 }
 
-// A bare ! is visible to handlers, but the default reader drops it. Keep it
-// for emission and compare only keys containing ! a second time without it.
-fn checked_mapping(mapping: Mapping<'_>) -> Result<Yaml<'_>> {
-    if mapping.len() > 1 {
-        let mut seen = HashSet::new();
-        for key in mapping.keys().filter(|key| has_bare_tag(key)) {
-            let plain = without_bare_tags(key);
-            if mapping.contains_key(&plain) || !seen.insert(plain) {
-                return Err(PyValueError::new_err("duplicate mapping key"));
-            }
-        }
-    }
-    Ok(Yaml::Mapping(mapping))
+// Handlers can observe a bare !, but the default reader ignores it. Keep
+// the original keys for emission and strip ! only from affected keys for
+// duplicate detection.
+#[derive(Default)]
+struct BareKeys<'a> {
+    current: Cell<bool>,
+    plain: Option<HashSet<Yaml<'a>>>,
 }
 
-fn has_bare_tag(node: &Yaml<'_>) -> bool {
-    match node {
-        Yaml::Tagged(tag, inner) => tag.suffix.is_empty() || has_bare_tag(inner),
-        Yaml::Sequence(items) => items.iter().any(has_bare_tag),
-        Yaml::Mapping(items) => items
-            .iter()
-            .any(|(k, v)| has_bare_tag(k) || has_bare_tag(v)),
-        _ => false,
+impl<'a> BareKeys<'a> {
+    #[inline]
+    fn check(&mut self, key: &Yaml<'a>) -> Result<()> {
+        if !self.current.get() {
+            return Ok(());
+        }
+        self.current.set(false);
+        let seen = self.plain.get_or_insert_with(HashSet::new);
+        if !seen.insert(without_bare_tags(key)) {
+            return Err(PyValueError::new_err("duplicate mapping key"));
+        }
+        Ok(())
+    }
+
+    fn finish(self, mapping: Mapping<'a>, parent_key: Option<&Cell<bool>>) -> Result<Yaml<'a>> {
+        if let Some(keys) = self.plain {
+            // An equivalent untagged key may come before or after the tagged one.
+            if keys.iter().any(|k| mapping.contains_key(k)) {
+                return Err(PyValueError::new_err("duplicate mapping key"));
+            }
+            // This mapping can itself be part of a key.
+            if let Some(parent) = parent_key {
+                parent.set(true);
+            }
+        }
+        Ok(Yaml::Mapping(mapping))
     }
 }
 
@@ -1472,7 +1490,7 @@ fn without_bare_tags<'a>(node: &Yaml<'a>) -> Yaml<'a> {
     }
 }
 
-fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
+fn apply_tag<'a>(name: &str, node: Yaml<'a>, key: Option<&Cell<bool>>) -> Result<Yaml<'a>> {
     let kind = match node {
         Yaml::Sequence(_) => "sequence",
         Yaml::Mapping(_) => "mapping",
@@ -1485,7 +1503,7 @@ fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
     // also need the same text the reader will compare, even inside a
     // sequence or mapping. This avoids re-parsing keys after emission.
     let node = match node {
-        Yaml::Value(scalar) if core || in_key => {
+        Yaml::Value(scalar) if core || key.is_some() => {
             let text = emitter::scalar_text(scalar);
             if core {
                 let scalar =
@@ -1499,6 +1517,11 @@ fn apply_tag<'a>(name: &str, node: Yaml<'a>, in_key: bool) -> Result<Yaml<'a>> {
     };
     if core {
         return Ok(node);
+    }
+    if tag.suffix == "!" {
+        if let Some(has_bare_tag) = key {
+            has_bare_tag.set(true);
+        }
     }
     let output = tags::for_output(&tag.suffix);
     Ok(Yaml::Tagged(Cow::Owned(output), Box::new(node)))
