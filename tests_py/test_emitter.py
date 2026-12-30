@@ -210,6 +210,24 @@ def test_format_yaml_preserves_leading_whitespace_in_literal_blocks() -> None:
     assert yaml12.parse_yaml(encoded) == {"body": value}
 
 
+@pytest.mark.parametrize("value", ["one\ufeff two three four", "a\ufeffb\nc"])
+def test_byte_order_mark_requires_quotes_even_when_wrapping(value: str) -> None:
+    encoded = yaml12.format_yaml({"body": value}, width=10)
+    assert encoded.startswith('body: "')
+    assert yaml12.parse_yaml(encoded) == {"body": value}
+
+
+def test_unprintable_characters_require_escapes() -> None:
+    with pytest.raises(ValueError, match="unprintable character"):
+        yaml12.parse_yaml('"x\x01y"')
+    value = "x\x86\ufffe\uffffy"
+    assert_scalar_emission(value, r'"x\u0086\ufffe\uffffy"')
+
+
+def test_non_lf_line_breaks_are_escaped() -> None:
+    assert_scalar_emission("x\x85\u2028\u2029y", r'"x\N\L\Py"')
+
+
 def test_format_yaml_emits_empty_literal_lines_without_indentation() -> None:
     value = "alpha\n\nomega"
 

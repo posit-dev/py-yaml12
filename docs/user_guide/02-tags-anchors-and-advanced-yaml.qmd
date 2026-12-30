@@ -14,9 +14,8 @@ Tags annotate any YAML node with extra meaning. In YAML syntax a tag
 always starts with `!`, and it appears before the node’s value; it is
 not part of the scalar text itself.
 
-`yaml12` preserves tags by wrapping nodes in a `Yaml` object. A `Yaml`
-is a small frozen dataclass that carries the parsed `value` (a regular
-Python type) and the `tag` string. Here is an example of parsing a tagged scalar:
+`yaml12` preserves custom tags by wrapping nodes in a `Yaml` object.
+Its read-only attributes hold the parsed `value` and the `tag` string.
 
 ```{python}
 from yaml12 import Yaml, parse_yaml
@@ -25,20 +24,24 @@ color = parse_yaml("!color red")
 assert isinstance(color, Yaml) and (color.tag, color.value) == ("!color", "red")
 ```
 
-The presence of a custom tag bypasses the usual scalar typing: the
-scalar is returned as a string even if it looks like another type.
+Custom tags keep the scalar text. A bare `!` requests the default
+type for the node, which is a string for a scalar, a list for a
+sequence, or a dict for a mapping. An explicit built-in tag takes
+precedence over quoting.
 
 ```{python}
-assert parse_yaml("! true") == Yaml(value="true", tag="!")
+assert parse_yaml("!flag true") == Yaml("true", "!flag")
+assert parse_yaml("! true") == "true"
+assert parse_yaml('!!int "0x10"') == 16
 assert parse_yaml("true") is True
 ```
 
 ### Using handlers to transform tagged nodes while parsing
 
-`parse_yaml()` and `read_yaml()` accept `handlers`: a `dict` mapping tag
-strings to callables. Handlers run on any matching tagged node. For
-tagged scalars the handler receives a plain Python scalar; for tagged
-sequences or mappings, it receives a plain list or dict.
+`parse_yaml()` and `read_yaml()` accept a `handlers` dict mapping tag
+strings to callables. A scalar handler receives the decoded text as
+a Python string. A handler for a tagged sequence or mapping receives
+a plain list or dict.
 
 Here is an example of using a handler to evaluate `!expr` nodes:
 
@@ -65,8 +68,8 @@ except ValueError as err:
     assert "boom" in str(err)
 ```
 
-Any tag without a matching handler is left preserved as a `Yaml` object,
-and handlers without matching tags are simply unused:
+A custom tag without a matching handler stays on a `Yaml` object.
+Handlers without matching tags are unused.
 
 ```{python}
 from yaml12 import Yaml, parse_yaml
@@ -120,9 +123,47 @@ Handlers apply to both values and keys, including the non-specific `!`
 tag if you register `"!"`. If a handler raises an exception, parsing
 stops and you see the exception unchanged, which makes debugging easy.
 
-Any tag without a matching handler stays as a `Yaml` object, and any
-unused handlers are simply ignored. Handlers make it easy to opt into
-powerful behaviors while keeping the default parser strict and safe.
+Handlers match resolved tag names. Use `"!gizmo"` for the local tag
+`!gizmo` and `"gizmo"` for the verbatim tag `!<gizmo>`. A handler for
+`"tag:yaml.org,2002:set"` matches both `!!set` and
+`!<tag:yaml.org,2002:set>`. Register only one handler per resolved name.
+
+When a resolved name would be ambiguous on output, `Yaml.tag` keeps
+verbatim syntax. For example, `!<!!null>` stays distinct from `!!null`.
+You can use a parsed node’s `tag` as a handler key. In a verbatim key
+such as `"!<foo%20bar>"`, the reader decodes the escapes once. In a
+resolved name such as `"foo%20bar"`, the percent sign is literal.
+
+### Handling built-in scalar types
+
+Use `!!int`, `!!float`, `!!bool`, `!!null`, or `!!str` to handle a scalar
+type whether the tag is implicit or explicit. The full name works too.
+For example, `"!!int"` and `"tag:yaml.org,2002:int"` identify the same
+handler. A bare `"int"` matches only the verbatim tag `!<int>`.
+
+The handler receives the text after YAML has processed quotes, escapes,
+and line breaks. This preserves details that numeric conversion would
+lose, including trailing zeros and integers outside the signed 64-bit
+range.
+
+```{python}
+from decimal import Decimal
+
+text = 'id: 9223372036854775809\nprice: !!float "1.2300"'
+doc = parse_yaml(text, handlers={"!!int": str, "!!float": Decimal})
+assert doc["id"] == "9223372036854775809"
+assert str(doc["price"]) == "1.2300"
+```
+
+Only an integer handler extends integer recognition beyond 64 bits.
+For explicitly tagged scalars, the handler decides which spellings are
+valid. For example, an `!!int` handler receives `"abc"` for `!!int abc`.
+An `!!int` tag on a sequence still raises `ValueError`.
+
+An omitted value such as `key:` passes `""` to a null handler, while
+`key: ~` passes `"~"`. A string handler also runs on string keys and
+on scalars tagged with a bare `!`, unless you supply a separate `"!"`
+handler. Custom scalar tags use only their own handlers.
 
 ### Post-process tags yourself
 
@@ -206,25 +247,40 @@ assert parsed[Yaml({"x": 1, "y": 2})] == "map-key"
 
 ### Mapping-key collisions
 
-Duplicate mapping keys are unsupported. Do not rely on which value is
-retained when a YAML mapping repeats a key.
+`parse_yaml()` and `read_yaml()` raise `ValueError` when a key occurs
+twice in the same mapping. They compare keys after resolving YAML
+types and before running handlers. For example, `key` and `"key"` are
+the same string, and `16` and `!!int "0x10"` are the same integer.
+A mapping used as a key is compared in insertion order.
 
-YAML keys that are distinct can also compare equal after conversion to
-Python. For example, Python considers `True` equal to `1`, so the second
-value overwrites the first when these keys are inserted into a `dict`:
+When a scalar type has a handler, the readers compare its keys by tag
+and decoded text. With `handlers={"!!int": str}`, `16` and `0x10` are
+distinct, but `16` and `!!int "16"` are duplicates.
+
+Python also considers `True` and `1` equal. A `dict` cannot keep both,
+so the readers raise `ValueError` if keys compare equal in Python,
+including after a handler runs. Quote numeric identifiers to keep
+them as strings.
 
 ```{python}
-parsed = parse_yaml("1: integer\ntrue: boolean\n")
-key = next(iter(parsed))
-
-assert type(key) is int
-assert parsed == {1: "boolean"}
+parsed = parse_yaml('1: integer\n"1": string')
+assert parsed == {1: "integer", "1": "string"}
 ```
+
+`format_yaml()` and `write_yaml()` check for duplicate YAML keys too.
+For example, a Python dict can contain both `"x"` and `Yaml("x", "!!str")`,
+but both would write the same string key. The writers raise `ValueError`
+before writing any output. YAML distinguishes `true` and `1` even though
+Python considers them equal.
 
 ### Tagged mapping keys
 
 Handlers run on keys too, so a handler can turn tagged keys into
 friendly Python keys before they are wrapped.
+
+The writers preserve a bare `!` for handlers. When checking for duplicate
+keys they use the default reader’s interpretation, so `Yaml(12, "!")`
+and `"12"` count as the same key.
 
 ```{python}
 handlers = {"!upper": str.upper}
@@ -334,14 +390,18 @@ out = buf.getvalue()
 assert out == "---\n!expr 1 + x\n"
 ```
 
-`Yaml` stores simple local tag names in normalized `!name` form. To
-inspect the normalized form, construct a temporary `Yaml` and read its
-`.tag`:
+`Yaml` trims whitespace around a tag and treats a simple name as a
+local tag. Use verbatim syntax to keep a name without the leading `!`.
 
 ```{python}
 assert Yaml(None, "gizmo").tag == "!gizmo"
-assert Yaml(None, "!<gizmo>").tag == "!gizmo"
+assert Yaml(None, "!<gizmo>").tag == "!<gizmo>"
 ```
+
+The writers apply built-in tags and emit the resulting value without a
+redundant tag. For example, `Yaml("0x10", "!!int")` writes the integer
+`16`. A value that doesn’t match its tag, such as `Yaml(1.0, "!!int")`
+or `Yaml([1, 2], "!!map")`, raises `ValueError`.
 
 Tagged collections or mapping keys work the same way:
 
@@ -397,7 +457,10 @@ stable YAML format while still round-tripping your Python types losslessly.
 ## Anchors
 
 Anchors (`&id`) name a node; aliases (`*id`) copy it. `yaml12` resolves
-aliases before returning Python objects.
+aliases before returning Python objects. Up to 256 block collections
+can be open at once. Expanding aliases may add up to 100,000 nodes
+across the requested documents and place nodes at most 512 levels
+deep, counting the root as level one.
 
 ```{python}
 from yaml12 import parse_yaml
@@ -474,14 +537,19 @@ item: !<gizmo> foo
 parsed["item"].tag  # verbatim tag, not expanded
 ```
 
+Handlers match the decoded name. For example, `!<tag:example.com,2026:%E2%82%AC>`
+matches a handler named `"tag:example.com,2026:€"`.
+
 ### Core schema tags
 
-Tags beginning with `!!` resolve against the YAML core schema handle
-(`tag:yaml.org,2002:`). Scalar core tags (`!!str`, `!!int`, `!!float`,
-`!!bool`, `!!null`, `!!seq`, `!!map`) add no information when emitting
-and are normalized to plain Python values. Informative core tags
-(`!!timestamp`, `!!binary`, `!!set`, `!!omap`, `!!pairs`) stay tagged so
-you can decide how to handle them.
+By default, `!!` expands to `tag:yaml.org,2002:`. The tags `!!str`,
+`!!int`, `!!float`, `!!bool`, and `!!null` apply to scalars, `!!seq`
+to sequences, and `!!map` to mappings. The readers return plain Python
+values and raise `ValueError` if the tag is used on the wrong kind of
+node, for example `!!int [1, 2]`.
+
+Other tags in the same namespace include `!!timestamp`, `!!binary`,
+`!!set`, `!!omap`, and `!!pairs`.
 
 YAML 1.2 removed these informative tags from the core schema, but they are
 still valid tags and occasionally useful. `yaml12` preserves them as `Yaml`
@@ -492,7 +560,7 @@ from yaml12 import Yaml, parse_yaml
 
 yaml_text = """
 - !!timestamp 2025-01-01
-- !!timestamp 2025-01-01 21:59:43.10-05:00
+- !!timestamp 2025-01-01 21:59:43.100-05:00
 - !!binary UiBpcyBBd2Vzb21l
 """
 parsed = parse_yaml(yaml_text)
@@ -502,25 +570,29 @@ assert all(isinstance(item, Yaml) for item in parsed) and (
 ) == ("tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:binary")
 ```
 
-Handlers can convert these to richer Python types:
+Here we'll treat timestamps without an offset as UTC. When the timestamp
+includes an offset, `astimezone()` converts it to UTC. In this example,
+9:59 p.m. at `-05:00` is 2:59 a.m. the next day in UTC.
 
 ```{python}
 import base64
 from datetime import datetime, timezone
 from yaml12 import parse_yaml
 
-def ts_handler(value):
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=timezone.utc)
-
-def binary_handler(value):
-    return base64.b64decode(str(value))
+def as_utc(value: str) -> datetime:
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 converted = parse_yaml(
     yaml_text,
     handlers={
-        "tag:yaml.org,2002:timestamp": ts_handler,
-        "tag:yaml.org,2002:binary": binary_handler,
+        "!!timestamp": as_utc,
+        "!!binary": base64.b64decode,
     },
 )
-assert isinstance(converted[0], datetime) and isinstance(converted[2], (bytes, bytearray))
+assert converted[0].isoformat() == "2025-01-01T00:00:00+00:00"
+assert converted[1].isoformat() == "2025-01-02T02:59:43.100000+00:00"
+assert converted[2] == b"R is Awesome"
 ```

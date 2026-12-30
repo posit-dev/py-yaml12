@@ -12,7 +12,7 @@ CASE_ROOT = Path(__file__).resolve().parents[1] / "tests" / "yaml-test-suite" / 
 CONVERTED_CORE_TAGS = {
     f"tag:yaml.org,2002:{suffix}"
     for suffix in ("bool", "int", "float", "null", "str", "seq", "map")
-}
+} | {"!"}
 
 
 def _load_yaml_multi(text: str):
@@ -52,8 +52,6 @@ def _parse_json_stream(text: str):
 
 def _strip_tags(obj):
     if isinstance(obj, yaml12.Yaml):
-        if obj.tag == "!":
-            return str(obj.value)
         return _strip_tags(obj.value)
     if isinstance(obj, list):
         return [_strip_tags(item) for item in obj]
@@ -98,12 +96,15 @@ def _extract_event_tags(case_dir: Path):
 def test_yaml_suite_cases(kind: Literal["json", "error", "parse_only"], case_dir: Path):
     in_yaml = (case_dir / "in.yaml").read_text(encoding="utf-8")
 
+    # The event suite includes repeated null (2JQS) and aliased sequence (X38W) keys.
+    if case_dir.name in {"2JQS", "X38W"}:
+        with pytest.raises(ValueError, match="duplicated key in mapping"):
+            _load_yaml_multi(in_yaml)
+        return
+
     if kind == "error":
-        try:
-            yaml12.parse_yaml(in_yaml, multi=True)
-        except Exception:
-            return
-        pytest.xfail(f"Parser accepted error-marked case {case_dir.name}")
+        with pytest.raises(ValueError):
+            _load_yaml_multi(in_yaml)
         return
 
     if kind == "json":

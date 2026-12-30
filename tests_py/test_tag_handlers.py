@@ -231,6 +231,109 @@ def test_handlers_accept_core_shorthand_keys():
     )
 
 
+def test_scalar_handlers_receive_decoded_text() -> None:
+    handlers = {
+        "!!int": lambda s: f"i{s}",
+        "!!float": str,
+        "!!bool": str,
+        "!!null": str,
+        "!!str": str.upper,
+        "int": str,
+    }
+    chunks = [
+        r'key: [+0016, !!int "\x31',
+        r'\x36", 1.20, True, ~, "16", ! true, !<int> abc]',
+        "\nempty:",
+    ]
+    assert yaml12.parse_yaml(chunks, handlers=handlers) == {
+        "KEY": ["i+0016", "i16", "1.20", "True", "~", "16", "TRUE", "abc"],
+        "EMPTY": "",
+    }
+    assert yaml12.parse_yaml("!!int abc", handlers=handlers) == "iabc"
+    assert yaml12.parse_yaml("!<!!int> 16", handlers=handlers) == yaml12.Yaml(
+        "16", "!<!!int>"
+    )
+    with pytest.raises(ValueError, match="!!int.*sequence"):
+        yaml12.parse_yaml("!!int [1]", handlers=handlers)
+
+
+def test_read_yaml_can_preserve_large_integer_keys_and_aliases(tmp_path: Path) -> None:
+    path = tmp_path / "ids.yaml"
+    identifier = "170141183460469231731687303715884105727"
+    keys = ["9223372036854775808", "9223372036854775809"]
+    path.write_text(
+        f"{keys[0]}: &id !!int {identifier}\n{keys[1]}: *id", encoding="utf-8"
+    )
+    assert yaml12.read_yaml(path, handlers={"!!int": str}) == dict.fromkeys(
+        keys, identifier
+    )
+
+
+def test_only_int_handlers_extend_integer_range() -> None:
+    text = "[9223372036854775808, 0xffffffffffffffff, 0o20, -42, 0x-1]"
+    assert yaml12.parse_yaml(text, handlers={"!!int": str}) == [
+        "9223372036854775808",
+        "0xffffffffffffffff",
+        "0o20",
+        "-42",
+        "0x-1",
+    ]
+    handlers = {"tag:yaml.org,2002:float": str, "tag:yaml.org,2002:str": str.upper}
+    assert yaml12.parse_yaml(text, handlers=handlers) == [
+        "9223372036854775808",
+        "0XFFFFFFFFFFFFFFFF",
+        16,
+        -42,
+        "0X-1",
+    ]
+
+
+def test_handled_keys_compare_by_tag_and_text_before_callbacks() -> None:
+    with pytest.raises(ValueError, match="duplicated key in mapping"):
+        yaml12.parse_yaml('16: a\n!!int "16": b', handlers={"!!int": pytest.fail})
+    handlers = {"tag:yaml.org,2002:int": str}
+    assert yaml12.parse_yaml("16: a\n0x10: b", handlers=handlers) == {
+        "16": "a",
+        "0x10": "b",
+    }
+    with pytest.raises(ValueError, match="duplicate.*Python"):
+        yaml12.parse_yaml('16: a\n"16": b', handlers=handlers)
+
+
+def test_scalar_handlers_match_resolved_tags() -> None:
+    text = "%TAG !y! tag:yaml.org,2002:\n---\n[!y!int 012, ! a, !custom 1]"
+    handlers = {"!!int": str, "!!str": pytest.fail, "!": str.upper, "!custom": int}
+    assert yaml12.parse_yaml(text, handlers=handlers) == ["012", "A", 1]
+    with pytest.raises(ValueError, match="duplicate handler"):
+        yaml12.parse_yaml("1", handlers={"tag:yaml.org,2002:int": str, "!!int": int})
+
+
+def test_handlers_match_resolved_names() -> None:
+    text = "[!gizmo a, !<gizmo> b, !!set {x}, !<tag:yaml.org,2002:set> {y}]"
+    handlers = {"!gizmo": str.upper, "gizmo": str, "tag:yaml.org,2002:set": list}
+    assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b", ["x"], ["y"]]
+    encoded = yaml12.format_yaml(yaml12.parse_yaml(text))
+    assert yaml12.parse_yaml(encoded, handlers=handlers) == ["A", "b", ["x"], ["y"]]
+
+
+def test_verbatim_handler_key_decodes_escapes_once() -> None:
+    text = "[!<foo%20bar> a, !<foo%2520bar> b]"
+    first, second = yaml12.parse_yaml(text)
+    handlers = {first.tag: str.upper, "foo%20bar": str}
+    assert yaml12.parse_yaml(text, handlers=handlers) == ["A", "b"]
+    with pytest.raises(ValueError, match="duplicate handler"):
+        yaml12.parse_yaml(text, handlers={second.tag: str, "foo%20bar": str})
+
+
+def test_utf8_escapes_in_tag_prefix_and_suffix() -> None:
+    text = "%TAG !e! tag:example.com,2026:caf%C3%A9/\n---\n!e!%E2%82%AC%F0%9F%94%91 value"
+    handlers = {"tag:example.com,2026:café/€🔑": str.upper}
+    assert yaml12.parse_yaml(text, handlers=handlers) == "VALUE"
+    tagged = yaml12.parse_yaml(text)
+    assert tagged.tag == "!<tag:example.com,2026:caf%C3%A9/%E2%82%AC%F0%9F%94%91>"
+    assert yaml12.parse_yaml(yaml12.format_yaml(tagged)) == tagged
+
+
 def test_tagged_scalar_preserves_string_value():
     out = yaml12.parse_yaml("!foo 001")
 
@@ -240,13 +343,8 @@ def test_tagged_scalar_preserves_string_value():
     assert isinstance(out.value, str)
 
 
-def test_non_specific_tag_scalar_returns_tagged_without_handler():
-    out = yaml12.parse_yaml("! 001")
-
-    assert isinstance(out, yaml12.Yaml)
-    assert out.tag == "!"
-    assert out.value == "001"
-    assert isinstance(out.value, str)
+def test_non_specific_tag_requests_default_node_type() -> None:
+    assert yaml12.parse_yaml("! [! 001, ! {x: 1}]") == ["001", {"x": 1}]
 
 
 def test_non_specific_tag_scalar_with_handler_overrides_value():
