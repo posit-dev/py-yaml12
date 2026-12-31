@@ -1,4 +1,4 @@
-# yaml12 (development version)
+# yaml12 0.3.0 (2026-12-31)
 
 ## Installation
 
@@ -50,6 +50,12 @@
   including multiline strings and strings that would otherwise wrap.
   The writers escape next line (U+0085), line separator (U+2028), and
   paragraph separator (U+2029) as `\N`, `\L`, and `\P`.
+
+## Documentation
+
+- The user guide explains how to convert between ISO date strings and
+  `datetime.date` objects. The `!!timestamp` handler example now converts
+  timestamps with an offset to UTC.
 
 # yaml12 0.2.1 (2026-11-14)
 
