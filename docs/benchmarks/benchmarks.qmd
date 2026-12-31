@@ -33,7 +33,7 @@ From the repo root:
 ```bash
 make venv
 .venv/bin/python -m pip install py-yaml12 pyyaml ruyaml plotnine pandas jupyter ipykernel great-tables css-inline
-QUARTO_PYTHON="$PWD/.venv/bin/python3" quarto render benchmarks.qmd
+QUARTO_PYTHON="$PWD/.venv/bin/python3" quarto render docs/benchmarks/benchmarks.qmd
 ```
 
 ## Setup

@@ -43,6 +43,7 @@ test = [
 ]
 docs = [
     "css-inline>=0.21,<1",
+    "great-docs>=0.18,<1",
     "great-tables>=0.23,<1",
     "jupyter>=1.1,<2",
     "pandas>=2.3,<4",
@@ -54,6 +55,9 @@ dev = [
     { include-group = "test" },
     { include-group = "docs" },
 ]
+
+[tool.uv.dependency-groups]
+docs = {requires-python = ">=3.11"}
 
 [project.urls]
 Homepage = "https://github.com/posit-dev/py-yaml12"

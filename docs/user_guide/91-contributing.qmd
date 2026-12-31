@@ -5,7 +5,8 @@ guide-section: "About"
 
 ## Set up a development environment
 
-From the repository root:
+Use Python 3.11 or newer for the full development environment. Run these
+commands from the repository root.
 
 ```bash
 python3 -m venv .venv
@@ -14,26 +15,21 @@ python3 -m venv .venv
 .venv/bin/maturin develop --locked
 ```
 
-The `test` and `docs` dependency groups can be installed separately when
-you do not need the complete development environment.
+The `dev` group includes both `test` and `docs`. To run the tests on
+Python 3.10, replace `--group dev` with `--group test` above.
 
 ## Build or serve the docs locally
 
-This project uses [Great Docs](https://posit-dev.github.io/great-docs/) for documentation.
+The `docs` group includes [Great Docs](https://posit-dev.github.io/great-docs/)
+and the dependencies for the examples. It requires Python 3.11 or newer.
 
 ```bash
-# Install or update Great Docs in the project environment
-.venv/bin/python -m pip install --upgrade great-docs
-
-# Build docs into great-docs/_site/
+# Build docs into docs/_site/
 .venv/bin/great-docs build
 
 # Preview with live reload
 .venv/bin/great-docs preview
 ```
-
-The project environment supplies Great Docs and the dependencies used by the
-rendered examples.
 
 ## Running tests
 
