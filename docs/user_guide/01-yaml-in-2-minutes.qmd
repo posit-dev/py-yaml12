@@ -101,6 +101,11 @@ assert parse_yaml(yaml_1_2) == {
 }
 ```
 
+PyYAML's `safe_load()` reads the unquoted `2026-01-07` as a
+`datetime.date`. `yaml12` reads it as a string. Use `date.fromisoformat()`
+to convert the string to a date and call `isoformat()` on the date
+before writing YAML. `dataclasses.asdict()` leaves date objects unchanged.
+
 See the [YAML 1.2
 changes](https://yaml.org/spec/1.2.2/ext/changes/) for the full
 specification-level list.
