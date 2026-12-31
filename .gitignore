@@ -80,5 +80,8 @@ site/
 
 # Great Docs build directory (ephemeral)
 great-docs/
-/_freeze/
+/docs/_freeze/
 .mcp-console/
+/docs/_quarto/
+/docs/_site/
+/docs/.cache/
