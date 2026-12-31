@@ -195,7 +195,7 @@ assert round_tripped == obj
 
 Online docs: https://posit-dev.github.io/py-yaml12/
 
-To build or serve the docs locally:
+Building or previewing the docs locally requires Python 3.11 or newer.
 
 ```bash
 pip install --group docs

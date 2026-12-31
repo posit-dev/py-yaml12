@@ -56,6 +56,9 @@ dev = [
     { include-group = "docs" },
 ]
 
+[tool.uv.dependency-groups]
+docs = {requires-python = ">=3.11"}
+
 [project.urls]
 Homepage = "https://github.com/posit-dev/py-yaml12"
 Documentation = "https://posit-dev.github.io/py-yaml12/"
